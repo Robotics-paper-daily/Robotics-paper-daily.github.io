@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { ARTIFACT_NAME, restoreState, extractState, validateResult, stagePublication, finalExitCode } = require("../.github/scripts/arxiv-state");
+const { ARTIFACT_NAME, resolvePythonCommand, restoreState, extractState, validateResult, stagePublication, finalExitCode } = require("../.github/scripts/arxiv-state");
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arxiv-workflow-test-"));
@@ -104,7 +104,8 @@ test("permission, download and corrupt-state errors do not silently discard prog
 test("ZIP extraction accepts only JSON state and snapshots and rejects traversal, secrets, links and corruption", t => {
   const root = tempDir(t);
   const archive = path.join(root, "state.zip");
-  const writeZip = entries => execFileSync("python3", ["-c", String.raw`
+  const pythonCmd = resolvePythonCommand();
+  const writeZip = entries => execFileSync(pythonCmd, ["-c", String.raw`
 import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     for name, content, link in json.loads(sys.argv[2]):
@@ -165,7 +166,7 @@ test("publication rejects incomplete dates, path injection, missing indexes and 
 
 test("symlinked publication ancestors cannot stage files outside the checkout", t => {
   const root = tempDir(t);
-  fs.symlinkSync(os.tmpdir(), path.join(root, "daily_json"));
+  fs.symlinkSync(os.tmpdir(), path.join(root, "daily_json"), process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => stagePublication(result(), { root, git: () => "" }), /symbolic link/);
 });
 

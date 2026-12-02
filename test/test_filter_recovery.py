@@ -1,10 +1,15 @@
 """Bounded rating recovery without weakening required-field validation."""
 
 import json
+import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from test.test_filter_api import FakeResponse, load_filter_module
+_TEST_DIR = str(Path(__file__).resolve().parent)
+if _TEST_DIR not in sys.path:
+    sys.path.insert(0, _TEST_DIR)
+from test_filter_api import FakeResponse, load_filter_module
 
 
 def rating(**overrides):

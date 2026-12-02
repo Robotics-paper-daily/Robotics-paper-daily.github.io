@@ -1,4 +1,5 @@
 import os
+import hashlib
 import json
 import time
 import logging
@@ -103,21 +104,76 @@ def _safe_score(paper: dict) -> float:
         return 0.0
 
 
-def _rate_and_combine(stage1_selected_papers: list, stage1_rejected_papers: list) -> list:
-    if stage1_selected_papers:
-        scored_selected_papers = filter_and_rate_papers(stage1_selected_papers)
-    else:
-        logging.warning("一级预筛后没有论文通过，本次将跳过打分与翻译。")
-        scored_selected_papers = []
+_GENERATED_AI_FIELDS = (
+    'tldr', 'tldr_zh', 'topic', 'keywords', 'relevance_score',
+    'novelty_claim_score', 'clarity_score', 'potential_impact_score',
+    'overall_priority_score', 'summary_zh',
+)
 
-    logging.info(
-        f"步骤 2.2: 翻译论文摘要为中文（仅 overall_priority_score >= {TRANSLATION_MIN_SCORE}）..."
+
+def _paper_ai_key(paper: dict) -> str:
+    raw = f"{paper.get('url', '')}\0{paper.get('title', '')}\0{paper.get('summary', '')}"
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def _rate_and_combine(
+    stage1_selected_papers: list,
+    stage1_rejected_papers: list,
+    *,
+    target_date=None,
+    fetch_state=None,
+) -> list:
+    can_checkpoint = (
+        fetch_state is not None
+        and target_date is not None
+        and hasattr(fetch_state, 'load_ai_progress')
+        and hasattr(fetch_state, 'save_ai_progress')
     )
-    scored_selected_papers = translate_summaries(
-        scored_selected_papers,
-        target_language="中文",
-        min_overall_score=TRANSLATION_MIN_SCORE,
-    )
+    ai_cache = fetch_state.load_ai_progress(target_date) if (stage1_selected_papers and can_checkpoint) else {}
+
+    if stage1_selected_papers and ai_cache:
+        restored = 0
+        for paper in stage1_selected_papers:
+            cached = ai_cache.get(_paper_ai_key(paper))
+            if cached is not None:
+                for field in _GENERATED_AI_FIELDS:
+                    if field in cached:
+                        paper[field] = cached[field]
+                paper['ai_processed'] = True
+                restored += 1
+        if restored:
+            logging.info("复用已缓存的二级 AI 评分进度：%s/%s 篇。", restored, len(stage1_selected_papers))
+
+    try:
+        if stage1_selected_papers:
+            unrated = [paper for paper in stage1_selected_papers if not paper.get('ai_processed')]
+            if unrated:
+                filter_and_rate_papers(unrated)
+            scored_selected_papers = stage1_selected_papers
+        else:
+            logging.warning("一级预筛后没有论文通过，本次将跳过打分与翻译。")
+            scored_selected_papers = []
+
+        logging.info(
+            f"步骤 2.2: 翻译论文摘要为中文（仅 overall_priority_score >= {TRANSLATION_MIN_SCORE}）..."
+        )
+        scored_selected_papers = translate_summaries(
+            scored_selected_papers,
+            target_language="中文",
+            min_overall_score=TRANSLATION_MIN_SCORE,
+        )
+    finally:
+        if stage1_selected_papers and can_checkpoint:
+            updated_cache = dict(ai_cache)
+            for paper in stage1_selected_papers:
+                if paper.get('ai_processed') is True and 'overall_priority_score' in paper:
+                    entry = {field: paper[field] for field in _GENERATED_AI_FIELDS if field in paper}
+                    updated_cache[_paper_ai_key(paper)] = entry
+            if updated_cache != ai_cache:
+                try:
+                    fetch_state.save_ai_progress(target_date, updated_cache)
+                except Exception as checkpoint_err:
+                    logging.warning("无法保存 AI 评分检查点 %s: %s", target_date, checkpoint_err)
 
     scored_selected_papers.sort(key=_safe_score, reverse=True)
     stage1_rejected_papers.sort(key=lambda x: x.get("title", ""))
@@ -131,25 +187,20 @@ def _rate_and_combine(stage1_selected_papers: list, stage1_rejected_papers: list
     return filtered_papers
 
 
-def _repair_failed_ai_report(json_filepath: str) -> list:
+def _repair_failed_ai_report(json_filepath: str, *, target_date=None, fetch_state=None) -> list:
     papers = _load_report(json_filepath)
     selected = [paper for paper in papers if paper.get('stage1_selected') is True]
     rejected = [paper for paper in papers if paper.get('stage1_selected') is not True]
     if not selected:
         raise ValueError(f"日报没有可重新评分的一级筛选论文: {json_filepath}")
 
-    generated_fields = (
-        'tldr', 'tldr_zh', 'topic', 'keywords', 'relevance_score',
-        'novelty_claim_score', 'clarity_score', 'potential_impact_score',
-        'overall_priority_score', 'summary_zh',
-    )
     for paper in selected:
-        for field in generated_fields:
+        for field in _GENERATED_AI_FIELDS:
             paper.pop(field, None)
         paper['ai_processed'] = False
 
     logging.info("复用已有抓取与一级筛选结果，重新评分 %s 篇论文。", len(selected))
-    return _rate_and_combine(selected, rejected)
+    return _rate_and_combine(selected, rejected, target_date=target_date, fetch_state=fetch_state)
 
 
 def _write_json_atomic(filepath: str, payload) -> None:
@@ -241,7 +292,11 @@ def _fetch_category(target_date: date, category: str, state: FetchState) -> list
         state.defer(target_date, category, retry_at, cooldown['reason'])
         raise ArxivDeferred(cooldown['reason'], retry_at)
     try:
-        papers = fetch_cv_papers(category=category, specified_date=target_date)
+        papers = fetch_cv_papers(
+            category=category,
+            specified_date=target_date,
+            fallback_to_oai=True,
+        )
     except ArxivDeferred as error:
         state.defer(target_date, category, error.retry_at, str(error))
         raise
@@ -278,7 +333,11 @@ def _generate_report(target_date: date, *, fetch_state=None):
     else:
         if needs_ai_repair:
             logging.warning("已有日报的 AI 评分为 0/N，开始修复: %s", json_filepath)
-            filtered_papers = _repair_failed_ai_report(json_filepath)
+            filtered_papers = _repair_failed_ai_report(
+                json_filepath,
+                target_date=target_date,
+                fetch_state=state,
+            )
         else:
             logging.info(f"未找到 JSON 文件: {json_filepath}。执行抓取和过滤。")
             # --- 1. 抓取论文 --- #
@@ -311,6 +370,8 @@ def _generate_report(target_date: date, *, fetch_state=None):
             filtered_papers = _rate_and_combine(
                 stage1_selected_papers,
                 stage1_rejected_papers,
+                target_date=target_date,
+                fetch_state=state,
             )
 
     # Render before promoting either file: a render failure must not leave a

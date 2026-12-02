@@ -206,15 +206,33 @@ test("missing, duplicated, malformed, and non-array papers data fail closed", ()
 });
 
 test("a real bundled daily report survives hardening without remote executable code", () => {
-  const latest = fs
-    .readdirSync(path.join(__dirname, "..", "daily_html"))
+  const htmlDir = path.join(__dirname, "..", "daily_html");
+  const reports = fs
+    .readdirSync(htmlDir)
     .filter((name) => /^\d{4}_\d{2}_\d{2}\.html$/.test(name))
     .sort()
-    .at(-1);
-  const source = fs.readFileSync(path.join(__dirname, "..", "daily_html", latest));
-  const prepared = prepareAppReportHtml(source, { nonce: "c".repeat(32) });
+    .reverse();
+  assert.ok(reports.length > 0);
+  // Always harden the newest report too (even when it is an empty weekend issue).
+  const newestHtml = prepareAppReportHtml(
+    fs.readFileSync(path.join(htmlDir, reports[0])),
+    { nonce: "c".repeat(32) }
+  ).body.toString("utf8");
+  assert.doesNotMatch(newestHtml, /<script[^>]+src=["']https?:/i);
+
+  let prepared = null;
+  for (const name of reports) {
+    const candidate = prepareAppReportHtml(
+      fs.readFileSync(path.join(htmlDir, name)),
+      { nonce: "c".repeat(32) }
+    );
+    if (candidate.paperCount > 0) {
+      prepared = candidate;
+      break;
+    }
+  }
+  assert.ok(prepared && prepared.paperCount > 0);
   const html = prepared.body.toString("utf8");
-  assert.ok(prepared.paperCount > 0);
   assert.doesNotMatch(html, /<script[^>]+src=["']https?:/i);
   assert.match(html, /app:\/\/local\/site\/js\/app-rpc\.js/);
   assert.match(html, /app:\/\/local\/site\/js\/like\.js/);

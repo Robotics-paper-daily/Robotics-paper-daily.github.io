@@ -10,7 +10,10 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from test.test_scraper import load_scraper_module
+_TEST_DIR = str(Path(__file__).resolve().parent)
+if _TEST_DIR not in sys.path:
+    sys.path.insert(0, _TEST_DIR)
+from test_scraper import load_scraper_module
 
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"

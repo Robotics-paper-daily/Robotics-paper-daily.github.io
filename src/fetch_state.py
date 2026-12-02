@@ -92,6 +92,9 @@ class FetchState:
         key = hashlib.sha256(category.encode("utf-8")).hexdigest()
         return self.root / "snapshots" / _day(day) / f"{key}.json"
 
+    def _ai_progress_path(self, day):
+        return self.root / "snapshots" / _day(day) / "ai_progress.json"
+
     @staticmethod
     def _papers(papers, encode):
         if not isinstance(papers, list):
@@ -183,6 +186,68 @@ class FetchState:
         if state["pending"].pop(_day(day), None) is not None:
             self._atomic_write(self.root / "state.json", state)
 
+    @staticmethod
+    def _valid_ai_entry(entry):
+        if not isinstance(entry, dict):
+            return False
+        score = entry.get("overall_priority_score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            return False
+        for key in ("tldr", "tldr_zh", "topic", "summary_zh"):
+            if key in entry and not isinstance(entry[key], str):
+                return False
+        if "keywords" in entry:
+            kw = entry["keywords"]
+            if not isinstance(kw, list) or not all(isinstance(v, str) for v in kw):
+                return False
+        for key in (
+            "relevance_score", "novelty_claim_score", "clarity_score",
+            "potential_impact_score",
+        ):
+            if key in entry and (isinstance(entry[key], bool) or not isinstance(entry[key], (int, float))):
+                return False
+        return True
+
+    def load_ai_progress(self, day):
+        path = self._ai_progress_path(day)
+        try:
+            if not path.exists():
+                return {}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(data, dict)
+                or data.get("schema") != self.SCHEMA
+                or data.get("kind") != "ai_progress"
+                or data.get("day") != _day(day)
+                or not isinstance(data.get("entries"), dict)
+            ):
+                raise ValueError("invalid ai_progress manifest")
+            _timestamp(data.get("updated_at"))
+            return {
+                key: dict(value)
+                for key, value in data["entries"].items()
+                if isinstance(key, str) and key and self._valid_ai_entry(value)
+            }
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            logging.warning("Ignoring invalid AI progress checkpoint %s: %s", path, error)
+            return {}
+
+    def save_ai_progress(self, day, entries):
+        if not isinstance(entries, dict):
+            raise ValueError("entries must be a dict")
+        validated = {
+            key: dict(value)
+            for key, value in entries.items()
+            if isinstance(key, str) and key and self._valid_ai_entry(value)
+        }
+        self._atomic_write(self._ai_progress_path(day), {
+            "schema": self.SCHEMA,
+            "kind": "ai_progress",
+            "day": _day(day),
+            "updated_at": _utc(self.now()).isoformat(),
+            "entries": validated,
+        })
+
     def _prune_snapshots(self, state):
         """Keep recent raw data even after generation, since publication may fail."""
         snapshots = self.root / "snapshots"
@@ -200,7 +265,22 @@ class FetchState:
                 if day.isoformat() != directory.name or directory.name in state["pending"]:
                     continue
                 for path in directory.iterdir():
-                    if not re.fullmatch(r"[a-f0-9]{64}\.json", path.name) or path.is_symlink():
+                    if path.is_symlink():
+                        continue
+                    if path.name == "ai_progress.json":
+                        try:
+                            data = json.loads(path.read_text(encoding="utf-8"))
+                            if (
+                                isinstance(data, dict)
+                                and data.get("kind") == "ai_progress"
+                                and data.get("day") == directory.name
+                                and _timestamp(data.get("updated_at")) < cutoff
+                            ):
+                                path.unlink()
+                        except (OSError, ValueError, TypeError, AttributeError) as error:
+                            logging.warning("Skipping AI progress cleanup for %s: %s", path, error)
+                        continue
+                    if not re.fullmatch(r"[a-f0-9]{64}\.json", path.name):
                         continue
                     try:
                         data = json.loads(path.read_text(encoding="utf-8"))

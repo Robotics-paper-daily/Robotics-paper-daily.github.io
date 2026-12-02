@@ -32,7 +32,7 @@ class FetchStateTests(unittest.TestCase):
 
     def test_snapshot_restores_raw_fields_and_datetimes_across_instances(self):
         self.state.save_snapshot(self.day, "cs.RO", "query", [self.paper])
-        restored = FetchState(self.root).load_snapshot(self.day, "cs.RO", "query")
+        restored = FetchState(self.root, now=lambda: self.now).load_snapshot(self.day, "cs.RO", "query")
         self.assertEqual(restored, [self.paper])
 
     def test_new_state_initializes_manifest_and_fetch_timestamp(self):

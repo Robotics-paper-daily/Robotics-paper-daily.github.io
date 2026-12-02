@@ -45,12 +45,26 @@ with zipfile.ZipFile(archive) as z:
         target.write_bytes(data)
 `;
 
+let cachedPythonCommand = null;
+
+function resolvePythonCommand() {
+  if (cachedPythonCommand) return cachedPythonCommand;
+  for (const candidate of ["python3", "python"]) {
+    try {
+      execFileSync(candidate, ["-c", "import sys"], { stdio: "ignore", timeout: 10_000 });
+      cachedPythonCommand = candidate;
+      return candidate;
+    } catch {}
+  }
+  return "python3";
+}
+
 function extractState(archive, stateDir) {
   const target = path.resolve(stateDir);
   if (fs.existsSync(target)) throw new Error("State restore destination already exists");
   const temporary = fs.mkdtempSync(path.join(path.dirname(target), ".arxiv-restore-"));
   try {
-    execFileSync("python3", ["-c", EXTRACT_STATE, archive, temporary], { stdio: "pipe", timeout: 60_000 });
+    execFileSync(resolvePythonCommand(), ["-c", EXTRACT_STATE, archive, temporary], { stdio: "pipe", timeout: 60_000 });
     fs.renameSync(temporary, target);
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
@@ -183,4 +197,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ARTIFACT_NAME, restoreState, extractState, validateResult, stagePublication, finalExitCode };
+module.exports = { ARTIFACT_NAME, resolvePythonCommand, restoreState, extractState, validateResult, stagePublication, finalExitCode };

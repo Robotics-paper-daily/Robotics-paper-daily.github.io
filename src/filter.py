@@ -319,6 +319,7 @@ def call_llm_api(
         "max_tokens": max_tokens,
     }
 
+    retryable_statuses = {408, 409, 425, 429}
     for attempt in range(max_retries + 1):
         try:
             response = requests.post(
@@ -326,9 +327,31 @@ def call_llm_api(
             )
             response.raise_for_status()
 
-            result = response.json()
-            ai_response = result['choices'][0]['message']['content'].strip()
-            return ai_response
+            try:
+                result = response.json()
+            except ValueError:
+                logging.warning(
+                    "API 返回非 JSON 响应 at %s (尝试 %s/%s)",
+                    _safe_endpoint_origin(DEEPSEEK_API_BASE),
+                    attempt + 1,
+                    max_retries + 1,
+                )
+            else:
+                choices = result.get("choices") if isinstance(result, dict) else None
+                message = (
+                    choices[0].get("message")
+                    if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                    else None
+                )
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, str) and content.strip():
+                    return content.strip()
+                logging.warning(
+                    "API 响应缺少有效文本内容 at %s (尝试 %s/%s)",
+                    _safe_endpoint_origin(DEEPSEEK_API_BASE),
+                    attempt + 1,
+                    max_retries + 1,
+                )
 
         except requests.exceptions.Timeout:
             logging.warning(f"API 请求超时 (尝试 {attempt + 1}/{max_retries + 1})")
@@ -336,7 +359,7 @@ def call_llm_api(
             logging.warning(f"API 连接错误 (尝试 {attempt + 1}/{max_retries + 1})")
         except requests.exceptions.HTTPError as e:
             status_code = e.response.status_code if e.response is not None else 0
-            if status_code == 429 or status_code >= 500:
+            if status_code in retryable_statuses or status_code >= 500:
                 logging.warning(
                     f"API 返回 {status_code} (尝试 {attempt + 1}/{max_retries + 1})"
                 )
@@ -357,9 +380,6 @@ def call_llm_api(
                 attempt + 1,
                 max_retries + 1,
             )
-        except (KeyError, IndexError) as e:
-            logging.error(f"解析 API 响应结构出错: {e}")
-            return None
         except Exception as e:
             logging.error("调用 API 时发生意外错误: %s", type(e).__name__)
             return None
@@ -662,6 +682,10 @@ def translate_summaries(
             continue
 
         eligible_count += 1
+        existing_zh = paper.get('summary_zh')
+        if isinstance(existing_zh, str) and existing_zh.strip():
+            translated_count += 1
+            continue
         summary = paper.get('summary', '')
         if not summary or summary == 'N/A':
             continue
