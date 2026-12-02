@@ -53,73 +53,213 @@ function usableCandidate(candidate) {
   return /\.exe$/i.test(found) ? found : windowsNativeFromShim(found);
 }
 
-function resolveCodexPath(override) {
-  const explicit = usableCandidate(override);
-  if (explicit) return explicit;
+// The CLI that the Codex desktop app keeps up to date lives under a hashed
+// directory (<bin>/<hash>/codex[.exe]) that is never on PATH.
+function managedCliCandidates(binDir, exeName) {
+  if (!binDir) return [];
+  try {
+    return fs
+      .readdirSync(binDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(binDir, entry.name, exeName))
+      .filter((candidate) => existing(candidate));
+  } catch {
+    return [];
+  }
+}
 
-  const home = process.env.HOME || process.env.USERPROFILE || "";
-  if (process.platform === "win32") {
-    const candidates = [
-      home && path.join(home, ".local", "bin", "codex.exe"),
-      process.env.LOCALAPPDATA &&
-        path.join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
-      home &&
-        path.join(home, ".codex", "packages", "standalone", "current", "bin", "codex.exe"),
-      home && path.join(home, ".codex", "packages", "standalone", "current", "codex.exe"),
-    ].filter(Boolean);
+function npmGlobalPrefix() {
+  try {
+    return execSync("npm prefix -g", {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+// Every place a Codex CLI may be installed, in discovery order. A machine often
+// carries several: an npm global install (which never updates itself), the
+// desktop app's auto-updated CLI, a standalone package. Entries are not yet
+// validated; `listCodexInstalls` keeps the usable ones.
+function codexInstallCandidates(platform = process.platform, env = process.env) {
+  const home = env.HOME || env.USERPROFILE || "";
+  const out = [];
+  const add = (candidate, source) => {
+    if (candidate) out.push({ path: candidate, source });
+  };
+  if (platform === "win32") {
     try {
-      const prefix = execSync("npm prefix -g", {
+      for (const found of execSync("where.exe codex", {
         encoding: "utf8",
         timeout: 5000,
         stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      candidates.push(path.join(prefix, "codex.exe"), path.join(prefix, "codex.cmd"));
+      })
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)) {
+        add(found, "path");
+      }
     } catch {}
-    try {
-      candidates.unshift(
-        ...execSync("where.exe codex", {
-          encoding: "utf8",
-          timeout: 5000,
-          stdio: ["ignore", "pipe", "ignore"],
-        })
-          .trim()
-          .split(/\r?\n/)
-          .filter(Boolean)
-      );
-    } catch {}
-    for (const candidate of candidates) {
-      const resolved = usableCandidate(candidate);
-      if (resolved) return resolved;
+    add(home && path.join(home, ".local", "bin", "codex.exe"), "local-bin");
+    add(
+      env.LOCALAPPDATA &&
+        path.join(env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
+      "codex-app"
+    );
+    for (const candidate of managedCliCandidates(
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "OpenAI", "Codex", "bin"),
+      "codex.exe"
+    )) {
+      add(candidate, "codex-app");
     }
-    return null;
+    add(
+      home && path.join(home, ".codex", "packages", "standalone", "current", "bin", "codex.exe"),
+      "standalone"
+    );
+    add(home && path.join(home, ".codex", "packages", "standalone", "current", "codex.exe"), "standalone");
+    const prefix = npmGlobalPrefix();
+    if (prefix) {
+      add(path.join(prefix, "codex.exe"), "npm");
+      add(path.join(prefix, "codex.cmd"), "npm");
+    }
+    return out;
   }
 
   try {
-    const shell = process.env.SHELL || "/bin/sh";
+    const shell = env.SHELL || "/bin/sh";
     const found = execFileSync(shell, ["-lic", "command -v codex"], {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    if (existing(found)) return found;
+    add(found, "path");
   } catch {}
-  try {
-    const prefix = execSync("npm prefix -g", {
-      encoding: "utf8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    const candidate = path.join(prefix, "bin", "codex");
-    if (existing(candidate)) return candidate;
-  } catch {}
-  for (const candidate of [
-    "/opt/homebrew/bin/codex",
-    "/usr/local/bin/codex",
-    home && path.join(home, ".local", "bin", "codex"),
-  ]) {
-    if (existing(candidate)) return candidate;
+  const prefix = npmGlobalPrefix();
+  if (prefix) add(path.join(prefix, "bin", "codex"), "npm");
+  add("/opt/homebrew/bin/codex", "homebrew");
+  add("/usr/local/bin/codex", "homebrew");
+  add(home && path.join(home, ".local", "bin", "codex"), "local-bin");
+  // Best effort for the macOS desktop app's managed CLI; harmless when absent.
+  for (const candidate of managedCliCandidates(
+    home && path.join(home, "Library", "Application Support", "Codex", "bin"),
+    "codex"
+  )) {
+    add(candidate, "codex-app");
   }
-  return null;
+  return out;
+}
+
+function parseCodexVersion(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(text || ""));
+  if (!m) return null;
+  return { text: m[0], parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || "" };
+}
+
+function comparePrerelease(a, b) {
+  const left = a.split(".");
+  const right = b.split(".");
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    if (left[i] === undefined) return -1;
+    if (right[i] === undefined) return 1;
+    const ln = /^\d+$/.test(left[i]);
+    const rn = /^\d+$/.test(right[i]);
+    if (ln && rn) {
+      if (Number(left[i]) !== Number(right[i])) return Number(left[i]) - Number(right[i]);
+    } else if (ln !== rn) {
+      return ln ? -1 : 1;
+    } else if (left[i] !== right[i]) {
+      return left[i] < right[i] ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+// Semver-style order on "codex-cli X.Y.Z[-pre]" strings. A release outranks
+// its prereleases; an unparseable version sorts below everything.
+function compareCodexVersions(a, b) {
+  const pa = parseCodexVersion(a);
+  const pb = parseCodexVersion(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.parts[i] !== pb.parts[i]) return pa.parts[i] - pb.parts[i];
+  }
+  if (!pa.pre && !pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return comparePrerelease(pa.pre, pb.pre);
+}
+
+const VERSION_CACHE = new Map();
+
+function codexVersionOf(binaryPath, run = execFileSync) {
+  let key;
+  try {
+    const stat = fs.statSync(binaryPath);
+    key = `${binaryPath}|${stat.mtimeMs}|${stat.size}`;
+  } catch {
+    return "";
+  }
+  if (VERSION_CACHE.has(key)) return VERSION_CACHE.get(key);
+  let version = "";
+  try {
+    const parsed = parseCodexVersion(
+      run(binaryPath, ["--version"], {
+        encoding: "utf8",
+        timeout: 8000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+    );
+    version = parsed ? parsed.text : "";
+  } catch {}
+  VERSION_CACHE.set(key, version);
+  return version;
+}
+
+// Usable installs, newest first. Installs whose version could not be read keep
+// their discovery order after the versioned ones.
+function listCodexInstalls(options = {}) {
+  const platform = options.platform || process.platform;
+  const candidates = Array.isArray(options.candidates)
+    ? options.candidates
+    : codexInstallCandidates(platform, options.env || process.env);
+  const run = options.run || execFileSync;
+  const seen = new Set();
+  const installs = [];
+  for (const candidate of candidates) {
+    const usable = usableCandidate(candidate.path);
+    if (!usable) continue;
+    let key = usable;
+    try {
+      key = fs.realpathSync.native(usable);
+    } catch {}
+    if (platform === "win32") key = key.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    installs.push({
+      path: usable,
+      source: candidate.source || "path",
+      version: codexVersionOf(usable, run),
+      order: installs.length,
+    });
+  }
+  return installs
+    .sort((a, b) => compareCodexVersions(b.version, a.version) || a.order - b.order)
+    .map(({ order, ...install }) => install);
+}
+
+// An explicit path is honoured as-is; otherwise the newest install wins so the
+// desktop app's auto-updated CLI is not shadowed by a stale npm global.
+function resolveCodexPath(override, options = {}) {
+  const explicit = usableCandidate(override);
+  if (explicit) return explicit;
+  const installs = listCodexInstalls(options);
+  return installs.length ? installs[0].path : null;
 }
 
 function exactSkillPath(skillPath) {
@@ -280,7 +420,14 @@ function assertRuntimePathsSeparated({ vaultPath, cacheDir, codexHome, userHome 
   }
 }
 
-function permissionProfileConfig({ codexHome, userHome, vaultPath, skillPath, pythonReadRoots }) {
+function permissionProfileConfig({
+  codexHome,
+  userHome,
+  vaultPath,
+  skillPath,
+  pythonReadRoots,
+  platform = process.platform,
+}) {
   const protectedHome = resolveCodexHome({ CODEX_HOME: codexHome });
   const protectedVault = safeVaultPath(vaultPath, userHome);
   const skillDir = path.dirname(exactSkillPath(skillPath));
@@ -291,11 +438,16 @@ function permissionProfileConfig({ codexHome, userHome, vaultPath, skillPath, py
   if (!runtimeRoots.length) {
     throw new TypeError("absolute Python runtime read roots are required");
   }
+  // Codex >= 0.164 refuses to start the elevated Windows sandbox unless
+  // `:root` is readable; that backend never enforced read denials anyway, so
+  // nothing is lost there. The explicit deny rules below still apply, and
+  // 0.164 enforces them with deny ACLs — so `:tmpdir` must not be denied on
+  // Windows, where TMP/TEMP below point at the writable app cache directory.
+  const win = platform === "win32";
   const rules = [
-    [":root", "deny"],
+    [":root", win ? "read" : "deny"],
     [":minimal", "read"],
-    [":tmpdir", "deny"],
-    [":slash_tmp", "deny"],
+    ...(win ? [] : [[":tmpdir", "deny"], [":slash_tmp", "deny"]]),
     [protectedHome, "deny"],
     ...(userHome ? [[path.join(userHome, ".ssh"), "deny"]] : []),
     // Notes and attachments belong in the vault, but Obsidian configuration
@@ -309,6 +461,173 @@ function permissionProfileConfig({ codexHome, userHome, vaultPath, skillPath, py
     rules.map(([target, access]) => `${tomlString(target)}=${tomlString(access)}`).join(",") +
     "},network={enabled=true}}"
   );
+}
+
+// Account switchers (e.g. Cockpit) select a relay by writing `model_provider`
+// and its `[model_providers.<id>]` table into the user's config.toml, which
+// --ignore-user-config otherwise drops: Codex then sends the relay key from
+// auth.json to api.openai.com and gets 401. Forward only that provider's
+// connection fields. A relay key kept in `experimental_bearer_token` (auth.json
+// may then hold an unrelated OAuth login) never goes into argv: it reaches the
+// Codex process through PROVIDER_KEY_ENV, named by the forwarded `env_key`.
+// Codex prefers that key over auth.json, and inherit="core" plus the default
+// *KEY* excludes keep it out of the model's shell commands.
+const PROVIDER_KEY_ENV = "PAPERREADER_CODEX_PROVIDER_KEY";
+const PROVIDER_FIELDS = new Set([
+  "name",
+  "base_url",
+  "wire_api",
+  "requires_openai_auth",
+  "env_key",
+  "supports_websockets",
+  "request_max_retries",
+  "stream_max_retries",
+  "stream_idle_timeout_ms",
+]);
+
+function parseTomlScalar(raw) {
+  const value = raw.replace(/\s+#.*$/, "").trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(value)) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (/^'[^']*'$/.test(value)) return value.slice(1, -1);
+  if (value === "true" || value === "false") return value === "true";
+  if (/^-?\d+$/.test(value)) return Number(value);
+  return undefined;
+}
+
+function readUserCodexProvider(codexHome, fsImpl = fs) {
+  let text;
+  try {
+    text = fsImpl.readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  } catch {
+    return null;
+  }
+  let id = null;
+  let table = null;
+  let bearerToken = null;
+  let section = "";
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      section = header[1].replace(/["']/g, "");
+      continue;
+    }
+    const kv = /^\s*([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(line);
+    if (!kv) continue;
+    if (!section && kv[1] === "model_provider") id = parseTomlScalar(kv[2]);
+    else if (id && section === `model_providers.${id}`) {
+      const value = parseTomlScalar(kv[2]);
+      if (value === undefined) continue;
+      if (PROVIDER_FIELDS.has(kv[1])) (table = table || {})[kv[1]] = value;
+      else if (kv[1] === "experimental_bearer_token" && typeof value === "string" && value) {
+        bearerToken = value;
+      }
+    }
+  }
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || id === "openai") return null;
+  if (table && table.base_url !== undefined && !/^https?:\/\//i.test(String(table.base_url))) {
+    return null;
+  }
+  // TOML puts top-level keys before every table, so one pass sees the id
+  // first. Built-in providers (oss, ollama, ...) have no table: id only.
+  return { id, table, bearerToken };
+}
+
+// Top-level choices of the user's Codex that PaperReader follows although it
+// ignores the rest of config.toml: the default model and reasoning effort
+// (what "auto" means) and `openai_base_url`, which points the built-in OpenAI
+// provider at a gateway such as magpie (http://127.0.0.1:3425/backend-api/codex).
+function readUserCodexDefaults(codexHome, fsImpl = fs) {
+  const defaults = { model: "", reasoningEffort: "", openaiBaseUrl: "" };
+  let text;
+  try {
+    text = fsImpl.readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  } catch {
+    return defaults;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;
+    const kv = /^\s*([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(line);
+    if (!kv) continue;
+    const value = parseTomlScalar(kv[2]);
+    if (typeof value !== "string" || !value.trim()) continue;
+    if (kv[1] === "model") defaults.model = value.trim();
+    else if (kv[1] === "model_reasoning_effort") defaults.reasoningEffort = value.trim();
+    else if (kv[1] === "openai_base_url") {
+      try {
+        const url = new URL(value.trim());
+        if (url.protocol === "http:" || url.protocol === "https:") defaults.openaiBaseUrl = value.trim();
+      } catch {}
+    }
+  }
+  return defaults;
+}
+
+// Which upstream a Codex job would talk to: a relay selected in config.toml,
+// a gateway named by `openai_base_url`, or the official backend with whatever
+// `codex login` stored. Only the login *mode* is read from auth.json, never
+// its tokens.
+function describeCodexUpstream(codexHome) {
+  let provider = null;
+  try {
+    provider = readUserCodexProvider(codexHome);
+  } catch {}
+  let authMode = "";
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(codexHome, "auth.json"), "utf8"));
+    if (auth && typeof auth.auth_mode === "string") authMode = auth.auth_mode;
+  } catch {}
+  if (provider) {
+    return {
+      kind: "relay",
+      id: provider.id,
+      name: (provider.table && provider.table.name) || provider.id,
+      baseUrl: (provider.table && provider.table.base_url) || "",
+      authMode,
+    };
+  }
+  const gateway = readUserCodexDefaults(codexHome).openaiBaseUrl;
+  if (gateway) {
+    return { kind: "gateway", id: "openai", name: `网关 ${new URL(gateway).host}`, baseUrl: gateway, authMode };
+  }
+  return {
+    kind: "official",
+    id: "openai",
+    name: authMode === "chatgpt" ? "OpenAI（ChatGPT 账号登录）" : authMode ? "OpenAI（API key）" : "OpenAI",
+    baseUrl: "",
+    authMode,
+  };
+}
+
+// Codex gives up on a 429/5xx after a few seconds of backoff, which a relay's
+// momentary saturation easily outlasts; a relay run gets more patience unless
+// the user's own table says otherwise. (Built-in providers cannot be tuned.)
+const RELAY_RETRY_DEFAULTS = Object.freeze({ request_max_retries: 8, stream_max_retries: 8 });
+
+function providerArgs(provider) {
+  if (!provider) return [];
+  const args = ["--config", `model_provider=${tomlString(provider.id)}`];
+  let table = provider.bearerToken
+    ? { ...(provider.table || {}), env_key: PROVIDER_KEY_ENV }
+    : provider.table;
+  if (table) {
+    table = { ...table };
+    for (const [key, value] of Object.entries(RELAY_RETRY_DEFAULTS)) {
+      if (table[key] === undefined) table[key] = value;
+    }
+  }
+  if (table) {
+    const fields = Object.entries(table).map(([key, value]) =>
+      `${key}=${typeof value === "string" ? tomlString(value) : String(value)}`
+    );
+    args.push("--config", `model_providers.${provider.id}={${fields.join(",")}}`);
+  }
+  return args;
 }
 
 function safePythonExecutable(value, runtimeRoots) {
@@ -334,6 +653,9 @@ function buildArgv({
   userHome,
   pythonPath,
   pythonReadRoots,
+  provider = null,
+  openaiBaseUrl = "",
+  platform = process.platform,
 }) {
   const ownedCacheDir = normalizeAppCacheDir(cacheDir);
   if (!ownedCacheDir) throw new TypeError("a valid app-owned paper-cache directory is required");
@@ -389,6 +711,10 @@ function buildArgv({
     "--disable",
     "shell_snapshot",
     "--skip-git-repo-check",
+    ...providerArgs(provider),
+    // A relay replaces the built-in provider; only without one does the
+    // user's gateway URL for it matter.
+    ...(openaiBaseUrl && !provider ? ["--config", `openai_base_url=${tomlString(openaiBaseUrl)}`] : []),
     "--config",
     'default_permissions="paperreader"',
     "--config",
@@ -398,7 +724,13 @@ function buildArgv({
       vaultPath: protectedVault,
       skillPath,
       pythonReadRoots: protectedPythonRoots,
+      platform,
     }),
+    // On Windows only the elevated sandbox backend can apply this profile (the
+    // user config that normally selects it is ignored above). Without it, every
+    // non-read-only command is declined under --ask-for-approval never and the
+    // job exits 0 without writing a note.
+    ...(platform === "win32" ? ["--config", 'windows.sandbox="elevated"'] : []),
     "--config",
     'shell_environment_policy.inherit="core"',
     "--config",
@@ -432,7 +764,7 @@ function buildArgv({
   return argv;
 }
 
-function spawnEnvironment(codexPath, cacheDir, baseEnv = process.env) {
+function spawnEnvironment(codexPath, cacheDir, baseEnv = process.env, provider = null) {
   const ownedCacheDir = normalizeAppCacheDir(cacheDir);
   if (!ownedCacheDir) throw new TypeError("a valid app-owned paper-cache directory is required");
   const env = { ...baseEnv, PAPERREADER_CACHE_DIR: ownedCacheDir };
@@ -442,6 +774,9 @@ function spawnEnvironment(codexPath, cacheDir, baseEnv = process.env) {
   delete env.OPENAI_API_KEY;
   delete env.CODEX_API_KEY;
   delete env.CODEX_ACCESS_TOKEN;
+  // Only the selected relay's own key (see readUserCodexProvider) may fill it.
+  delete env[PROVIDER_KEY_ENV];
+  if (provider && provider.bearerToken) env[PROVIDER_KEY_ENV] = provider.bearerToken;
   if (process.platform !== "win32") env.PATH = enrichedPath(codexPath, env.PATH);
   return env;
 }
@@ -471,6 +806,7 @@ function spawnRead({
 }) {
   const codexHome = resolveCodexHome(process.env);
   const userHome = resolveUserHome(process.env);
+  const provider = readUserCodexProvider(codexHome);
   const argv = buildArgv({
     vaultPath,
     cacheDir,
@@ -483,8 +819,10 @@ function spawnRead({
     userHome,
     pythonPath,
     pythonReadRoots,
+    provider,
+    openaiBaseUrl: readUserCodexDefaults(codexHome).openaiBaseUrl,
   });
-  const env = spawnEnvironment(codexPath, cacheDir);
+  const env = spawnEnvironment(codexPath, cacheDir, process.env, provider);
   const child = spawn(codexPath, argv, spawnOptions(vaultPath, env));
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
@@ -493,6 +831,9 @@ function spawnRead({
 
 module.exports = {
   resolveCodexPath,
+  listCodexInstalls,
+  codexInstallCandidates,
+  compareCodexVersions,
   buildPrompt,
   buildArgv,
   resolveUserHome,
@@ -503,6 +844,9 @@ module.exports = {
   pathsOverlap,
   assertRuntimePathsSeparated,
   permissionProfileConfig,
+  readUserCodexProvider,
+  readUserCodexDefaults,
+  describeCodexUpstream,
   spawnEnvironment,
   spawnOptions,
   spawnRead,

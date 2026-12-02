@@ -58,6 +58,7 @@ test("buildArgv uses the verified headless least-privilege Codex invocation", ()
     userHome: USER_HOME,
     pythonPath: PYTHON,
     pythonReadRoots: [PYTHON_ROOT],
+    platform: "darwin",
   });
   const prompt = argv.at(-1);
   assert.ok(prompt.includes(SKILL));
@@ -151,6 +152,7 @@ test("Codex permission profile denies private and Obsidian configuration roots",
       vaultPath: VAULT,
       skillPath: SKILL,
       pythonReadRoots: [PYTHON_ROOT],
+      platform: "linux",
     }),
     `permissions.paperreader={extends=":workspace",filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny",${JSON.stringify(CODEX_HOME)}="deny",${JSON.stringify(path.join(USER_HOME, ".ssh"))}="deny",${JSON.stringify(path.join(VAULT, ".obsidian"))}="deny",${JSON.stringify(SKILL_DIR)}="read",${JSON.stringify(PYTHON_ROOT)}="read"},network={enabled=true}}`
   );

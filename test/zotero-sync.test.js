@@ -411,76 +411,52 @@ test("whole-library inventory still returns presence when Daily Paper is absent"
   assert.deepStrictEqual([...inventory["2608.22222"].managedKeys], []);
 });
 
-test("whole-library inventory retries once when pagination observes a version change", async () => {
-  let collectionReads = 0;
-  let itemReads = 0;
+test("a library change during the full load is not an error: the next round picks it up", async () => {
+  const calls = [];
+  const managedItem = (version) => ({
+    key: "ITEM0001",
+    version,
+    data: {
+      key: "ITEM0001",
+      version,
+      itemType: "preprint",
+      archiveID: "arXiv:2608.33333v1",
+      collections: ["ROOT"],
+      tags: [{ tag: MANAGED_TAG }],
+    },
+  });
   const fetchMock = async (url) => {
-    const u = String(url);
-    if (u.includes("/collections?")) {
-      collectionReads += 1;
+    const u = String(url).replace("https://api.zotero.org/users/USER", "");
+    calls.push(u);
+    if (u.startsWith("/collections?format=versions")) return makeRes({ ROOT: 3 }, { libraryVersion: 11 });
+    if (u.startsWith("/items/top?format=versions")) return makeRes({ ITEM0001: 11 }, { libraryVersion: 11 });
+    if (u.startsWith("/items/top?since=10")) return makeRes({ ITEM0001: 11 }, { libraryVersion: 11 });
+    if (u.startsWith("/collections?since=10")) return makeRes({}, { libraryVersion: 11 });
+    if (u.startsWith("/deleted?since=10")) return makeRes({ collections: [], items: [] }, { libraryVersion: 11 });
+    if (u.startsWith("/collections?")) {
       return makeRes(
-        [{ key: "ROOT", data: { key: "ROOT", name: "Daily Paper", parentCollection: false } }],
-        { total: 1, libraryVersion: collectionReads === 1 ? 10 : 11 }
+        [{ key: "ROOT", version: 3, data: { key: "ROOT", name: "Daily Paper", parentCollection: false } }],
+        { total: 1, libraryVersion: 10 }
       );
     }
-    if (u.includes("/items/top?")) {
-      itemReads += 1;
-      return makeRes(
-        [{
-          key: "ITEM",
-          data: {
-            itemType: "preprint",
-            archiveID: "arXiv:2608.33333v1",
-            collections: ["ROOT"],
-            tags: [{ tag: MANAGED_TAG }],
-          },
-        }],
-        { total: 1, libraryVersion: 11 }
-      );
-    }
+    if (u.startsWith("/items/top?")) return makeRes([managedItem(11)], { total: 1, libraryVersion: 11 });
     return makeRes([], { total: 0, libraryVersion: 11 });
   };
-  const win = loadZotero(fetchMock);
-  const client = new win.ZoteroClient("KEY", "USER");
+  const client = new (loadZotero(fetchMock).ZoteroClient)("KEY", "USER");
   const inventory = await client.listLibraryArxivInventory("Daily Paper");
 
-  assert.strictEqual(collectionReads, 2);
-  assert.strictEqual(itemReads, 2);
+  assert.deepStrictEqual([...inventory["2608.33333"].managedKeys], ["ITEM0001"]);
+  assert.strictEqual(client.lastLibraryInventoryVersion, 10);
+
+  calls.length = 0;
+  const again = await client.listLibraryArxivInventory("Daily Paper");
+  assert.deepStrictEqual([...again["2608.33333"].managedKeys], ["ITEM0001"]);
   assert.strictEqual(client.lastLibraryInventoryVersion, 11);
-  assert.deepStrictEqual([...inventory["2608.33333"].managedKeys], ["ITEM"]);
-});
-
-test("whole-library inventory rejects when both snapshot attempts keep drifting", async () => {
-  let collectionReads = 0;
-  let itemReads = 0;
-  const fetchMock = async (url) => {
-    const u = String(url);
-    if (u.includes("/collections?")) {
-      collectionReads += 1;
-      return makeRes([], {
-        total: 0,
-        libraryVersion: collectionReads === 1 ? 20 : 22,
-      });
-    }
-    if (u.includes("/items/top?")) {
-      itemReads += 1;
-      return makeRes([], {
-        total: 0,
-        libraryVersion: itemReads === 1 ? 21 : 23,
-      });
-    }
-    return makeRes([], { total: 0 });
-  };
-  const win = loadZotero(fetchMock);
-  const client = new win.ZoteroClient("KEY", "USER");
-
-  await assert.rejects(
-    client.listLibraryArxivInventory("Daily Paper"),
-    (error) => error && error.code === "ZOTERO_INVENTORY_UNSTABLE"
-  );
-  assert.strictEqual(collectionReads, 2);
-  assert.strictEqual(itemReads, 2);
-  assert.strictEqual(client.lastLibraryInventoryVersion, null);
+  assert.deepStrictEqual(calls.map((u) => u.split("&")[0]).sort(), [
+    "/collections?since=10",
+    "/deleted?since=10",
+    "/items/top?since=10",
+  ]);
 });
 
 test("managed-item revalidation fails closed after a Zotero collection move", async () => {

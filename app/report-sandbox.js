@@ -312,7 +312,7 @@ function injectReportStyles(input) {
     ""
   );
   if (/<\/head\s*>/i.test(html)) {
-    return html.replace(/<\/head\s*>/i, `${REPORT_ICON_STYLE}\n${REPORT_UI_STYLE}\n</head>`);
+    return html.replace(/<\/head\s*>/i, () => `${REPORT_ICON_STYLE}\n${REPORT_UI_STYLE}\n</head>`);
   }
   return `${REPORT_ICON_STYLE}\n${REPORT_UI_STYLE}\n${html}`;
 }
@@ -414,7 +414,10 @@ function prepareAppReportHtml(input, options = {}) {
   ].join("\n");
 
   if (/<\/body\s*>/i.test(html)) {
-    html = html.replace(/<\/body\s*>/i, `${scripts}\n</body>`);
+    // Function replacer: a string replacement would expand `$'`, `` $` ``, `$&`
+    // and `$$` inside paper text (e.g. LaTeX "$\pi$'s"), corrupting the
+    // embedded JSON so every App button hides itself.
+    html = html.replace(/<\/body\s*>/i, () => `${scripts}\n</body>`);
   } else {
     html += `\n${scripts}`;
   }

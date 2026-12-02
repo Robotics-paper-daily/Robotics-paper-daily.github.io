@@ -16,6 +16,13 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const PDF_CONTENT_TYPE = /^application\/pdf(?:\s*;|\s*$)/i;
 const MODERN_ID = /^\d{4}\.\d{4,5}(?:v[1-9]\d*)?$/i;
 const OLD_ID = /^[a-z][a-z0-9.-]*\/\d{7}(?:v[1-9]\d*)?$/i;
+// A stalled transfer (no bytes for this long) is aborted and, when the caller
+// allows retries, started again; a slow but steady download is never cut off.
+const DEFAULT_IDLE_TIMEOUT_MS = 60 * 1000;
+const DEFAULT_RETRY_DELAY_MS = 2 * 1000;
+const MAX_RETRY_DELAY_MS = 60 * 1000;
+const MAX_DOWNLOAD_RETRIES = 10;
+const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 class ZoteroLinkedStoreError extends Error {
   constructor(code, message, options) {
@@ -158,21 +165,63 @@ function headersGet(headers, name) {
   return key ? headers[key] : null;
 }
 
-async function fetchPdfResponse({ url, id, fetchImpl, signal, maxRedirects }) {
+function abortError(signal) {
+  const reason = signal && signal.reason;
+  return reason instanceof Error ? reason : new Error("aborted");
+}
+
+// Settle with `promise`, or reject as soon as `signal` aborts. Keeps a fetch
+// or body read that ignores its signal from hanging the download.
+function raceAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    Promise.resolve(promise).catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+// Retry-After (delta-seconds or HTTP date) in ms, capped; null when absent.
+function retryAfterMs(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  if (!Number.isFinite(ms)) return null;
+  return Math.min(Math.max(ms, 0), MAX_RETRY_DELAY_MS);
+}
+
+async function fetchPdfResponse({ url, id, fetchImpl, signal, maxRedirects, onActivity }) {
   let current = url;
   for (let redirects = 0; ; redirects++) {
     let response;
     try {
-      response = await fetchImpl(current.href, {
-        method: "GET",
-        redirect: "manual",
-        signal,
-        headers: { Accept: "application/pdf" },
-      });
+      response = await raceAbort(
+        fetchImpl(current.href, {
+          method: "GET",
+          redirect: "manual",
+          signal,
+          headers: { Accept: "application/pdf" },
+        }),
+        signal
+      );
     } catch (err) {
       if (signal && signal.aborted) fail("DOWNLOAD_ABORTED", "The PDF download was aborted", err);
       fail("DOWNLOAD_INTERRUPTED", "The PDF download was interrupted", err);
     }
+    if (typeof onActivity === "function") onActivity();
 
     if (!response || typeof response.status !== "number") {
       fail("INVALID_RESPONSE", "The PDF server returned an invalid response");
@@ -215,10 +264,15 @@ async function writeAll(handle, chunk) {
   }
 }
 
-async function downloadToTemp({ response, tempPath, maxBytes, controller }) {
-  if (response.status < 200 || response.status >= 300) {
-    fail("HTTP_ERROR", `arXiv returned HTTP ${response.status}`);
-  }
+function httpError(response) {
+  const err = new ZoteroLinkedStoreError("HTTP_ERROR", `arXiv returned HTTP ${response.status}`);
+  err.status = response.status;
+  err.retryAfterMs = retryAfterMs(headersGet(response.headers, "retry-after"));
+  return err;
+}
+
+async function downloadToTemp({ response, tempPath, maxBytes, controller, onActivity }) {
+  if (response.status < 200 || response.status >= 300) throw httpError(response);
   const contentType = headersGet(response.headers, "content-type") || "";
   if (!PDF_CONTENT_TYPE.test(contentType)) {
     fail("NOT_PDF", "arXiv did not return a PDF content type");
@@ -238,10 +292,16 @@ async function downloadToTemp({ response, tempPath, maxBytes, controller }) {
   let handle;
   let bytes = 0;
   let prefix = Buffer.alloc(0);
+  let finished = false;
   const hash = crypto.createHash("sha256");
+  const iterator = response.body[Symbol.asyncIterator]();
   try {
     handle = await fsp.open(tempPath, "wx", 0o600);
-    for await (const value of response.body) {
+    for (;;) {
+      const step = await raceAbort(iterator.next(), controller.signal);
+      if (step.done) break;
+      if (typeof onActivity === "function") onActivity();
+      const value = step.value;
       const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
       if (!chunk.length) continue;
       if (bytes + chunk.length > maxBytes) {
@@ -253,6 +313,7 @@ async function downloadToTemp({ response, tempPath, maxBytes, controller }) {
       hash.update(chunk);
       bytes += chunk.length;
     }
+    finished = true;
     if (prefix.length < 5 || !prefix.equals(Buffer.from("%PDF-"))) {
       fail("NOT_PDF", "The downloaded file does not have a PDF header");
     }
@@ -264,6 +325,12 @@ async function downloadToTemp({ response, tempPath, maxBytes, controller }) {
     if (handle) {
       try {
         await handle.close();
+      } catch {}
+    }
+    if (!finished && typeof iterator.return === "function") {
+      // Release the body without waiting on it: a stalled source may never settle.
+      try {
+        Promise.resolve(iterator.return()).catch(() => {});
       } catch {}
     }
     if (err instanceof ZoteroLinkedStoreError) throw err;
@@ -436,6 +503,129 @@ async function placeDownloadedFile({ realRoot, requestedFilename, tempPath, byte
   }
 }
 
+function newTempPath(realRoot) {
+  const tempName = `.paperreader-zotero-${process.pid}-${crypto.randomBytes(12).toString("hex")}.tmp`;
+  return childPath(realRoot, tempName);
+}
+
+async function removeTemp(tempPath) {
+  try {
+    await fsp.unlink(tempPath);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      // A stale private temp is safer than risking removal of anything else.
+    }
+  }
+}
+
+function isRetryableDownloadError(err) {
+  if (!(err instanceof ZoteroLinkedStoreError)) return false;
+  if (err.code === "DOWNLOAD_INTERRUPTED") return true;
+  if (err.code === "DOWNLOAD_ABORTED") return err.stalled === true;
+  if (err.code === "HTTP_ERROR") return RETRYABLE_HTTP_STATUSES.has(err.status);
+  return false;
+}
+
+// Wait between attempts; the caller's signal cuts the wait short.
+function waitBeforeRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const aborted = () =>
+      new ZoteroLinkedStoreError("DOWNLOAD_ABORTED", "The PDF download was aborted");
+    if (signal && signal.aborted) {
+      reject(aborted());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(aborted());
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+// One download attempt into `tempPath`. The idle timer restarts whenever a
+// response or a body chunk arrives; when it fires, the attempt is aborted and
+// reported as a stalled DOWNLOAD_ABORTED (retryable), unlike a caller abort.
+async function downloadAttempt({ parsed, tempPath, fetchImpl, maxBytes, maxRedirects, signal, idleTimeoutMs }) {
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(signal && signal.reason);
+  if (signal) {
+    if (signal.aborted) forwardAbort();
+    else signal.addEventListener("abort", forwardAbort, { once: true });
+  }
+  let stalled = false;
+  let idleTimer = null;
+  let completed = false;
+  const activity = () => {
+    if (!idleTimeoutMs) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stalled = true;
+      controller.abort(new Error(`no data for ${idleTimeoutMs} ms`));
+    }, idleTimeoutMs);
+  };
+  try {
+    if (controller.signal.aborted) fail("DOWNLOAD_ABORTED", "The PDF download was aborted");
+    activity();
+    const response = await fetchPdfResponse({
+      url: parsed.url,
+      id: parsed.id,
+      fetchImpl,
+      signal: controller.signal,
+      maxRedirects,
+      onActivity: activity,
+    });
+    if (response.status < 200 || response.status >= 300) throw httpError(response);
+    const downloaded = await downloadToTemp({
+      response,
+      tempPath,
+      maxBytes,
+      controller,
+      onActivity: activity,
+    });
+    completed = true;
+    return downloaded;
+  } catch (err) {
+    if (stalled && !(signal && signal.aborted)) {
+      const stall = new ZoteroLinkedStoreError(
+        "DOWNLOAD_ABORTED",
+        `The PDF download stalled (no data for ${Math.round(idleTimeoutMs / 1000)} s)`,
+        { cause: err }
+      );
+      stall.stalled = true;
+      throw stall;
+    }
+    throw err;
+  } finally {
+    clearTimeout(idleTimer);
+    if (signal) signal.removeEventListener("abort", forwardAbort);
+    // Release a response that was not read to the end (HTTP error, size
+    // limit, stall, broken stream).
+    if (!completed && !controller.signal.aborted) controller.abort();
+  }
+}
+
+/**
+ * Download a canonical arXiv PDF into the linked-attachment root.
+ *
+ * options:
+ *   root, url, fetchImpl, maxBytes, maxRedirects - as before;
+ *   signal        - caller cancellation (never retried);
+ *   idleTimeoutMs - abort an attempt that receives nothing for this long
+ *                   (default 60 s; 0 disables). Replaces a total timeout, so a
+ *                   large PDF on a slow link is not cut off;
+ *   retries       - extra attempts after a network failure, a stall or an HTTP
+ *                   408/425/429/5xx (default 0, at most 10). Each waits
+ *                   Retry-After or a jittered exponential delay;
+ *   retryDelayMs  - base of that delay (default 2 s; each wait is capped at 60 s);
+ *   onRetry       - optional ({ attempt, code, status, waitMs }) => void before
+ *                   each wait, for diagnostics; it cannot change the download.
+ * Every attempt writes its own private temp file, removed on every path.
+ */
 async function saveArxivPdf(options = {}) {
   const {
     root,
@@ -444,6 +634,10 @@ async function saveArxivPdf(options = {}) {
     maxBytes = DEFAULT_MAX_BYTES,
     maxRedirects = 5,
     signal,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    retries = 0,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    onRetry,
   } = options;
   if (typeof fetchImpl !== "function") fail("FETCH_UNAVAILABLE", "No PDF fetch implementation is available");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 5) {
@@ -452,58 +646,73 @@ async function saveArxivPdf(options = {}) {
   if (!Number.isSafeInteger(maxRedirects) || maxRedirects < 0) {
     fail("INVALID_LIMIT", "The redirect limit must be a non-negative integer");
   }
+  if (idleTimeoutMs !== null && (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 0)) {
+    fail("INVALID_LIMIT", "The idle timeout must be a non-negative integer number of milliseconds");
+  }
+  if (!Number.isSafeInteger(retries) || retries < 0 || retries > MAX_DOWNLOAD_RETRIES) {
+    fail("INVALID_LIMIT", `The retry count must be an integer from 0 to ${MAX_DOWNLOAD_RETRIES}`);
+  }
+  if (typeof retryDelayMs !== "number" || !Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
+    fail("INVALID_LIMIT", "The retry delay must be a non-negative number of milliseconds");
+  }
 
   const parsed = parseArxivPdfUrl(rawUrl);
   const realRoot = await resolveAttachmentRoot(root);
   await sweepStaleTemps({ root: realRoot });
-  const tempName = `.paperreader-zotero-${process.pid}-${crypto.randomBytes(12).toString("hex")}.tmp`;
-  const tempPath = childPath(realRoot, tempName);
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal && signal.reason);
-  if (signal) {
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-  }
 
-  try {
-    if (controller.signal.aborted) fail("DOWNLOAD_ABORTED", "The PDF download was aborted");
-    const response = await fetchPdfResponse({
-      url: parsed.url,
-      id: parsed.id,
-      fetchImpl,
-      signal: controller.signal,
-      maxRedirects,
-    });
-    const downloaded = await downloadToTemp({ response, tempPath, maxBytes, controller });
-    const placed = await placeDownloadedFile({
-      realRoot,
-      requestedFilename: parsed.filename,
-      tempPath,
-      ...downloaded,
-    });
-    return {
-      ok: true,
-      state: placed.state,
-      filename: placed.filename,
-      zoteroPath: `attachments:${placed.filename}`,
-      bytes: downloaded.bytes,
-      sha256: downloaded.sha256,
-    };
-  } finally {
-    if (signal) signal.removeEventListener("abort", abort);
+  for (let attempt = 0; ; attempt++) {
+    if (signal && signal.aborted) fail("DOWNLOAD_ABORTED", "The PDF download was aborted");
+    const tempPath = newTempPath(realRoot);
+    let wait = null;
     try {
-      await fsp.unlink(tempPath);
+      const downloaded = await downloadAttempt({
+        parsed,
+        tempPath,
+        fetchImpl,
+        maxBytes,
+        maxRedirects,
+        signal,
+        idleTimeoutMs: idleTimeoutMs || 0,
+      });
+      const placed = await placeDownloadedFile({
+        realRoot,
+        requestedFilename: parsed.filename,
+        tempPath,
+        ...downloaded,
+      });
+      return {
+        ok: true,
+        state: placed.state,
+        filename: placed.filename,
+        zoteroPath: `attachments:${placed.filename}`,
+        bytes: downloaded.bytes,
+        sha256: downloaded.sha256,
+      };
     } catch (err) {
-      if (!err || err.code !== "ENOENT") {
-        // A stale private temp is safer than risking removal of anything else.
+      if (attempt >= retries || !isRetryableDownloadError(err) || (signal && signal.aborted)) {
+        throw err;
       }
+      const exponential = Math.min(MAX_RETRY_DELAY_MS, retryDelayMs * 2 ** attempt);
+      wait = err.retryAfterMs != null
+        ? err.retryAfterMs
+        : Math.round(exponential / 2 + (exponential / 2) * Math.random());
+      if (typeof onRetry === "function") {
+        try {
+          onRetry({ attempt: attempt + 1, code: err.code, status: err.status || null, waitMs: wait });
+        } catch {}
+      }
+    } finally {
+      await removeTemp(tempPath);
     }
+    await waitBeforeRetry(wait, signal);
   }
 }
 
 module.exports = {
+  DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_MAX_BYTES,
   DEFAULT_STALE_TEMP_AGE_MS,
+  MAX_DOWNLOAD_RETRIES,
   ZoteroLinkedStoreError,
   parseArxivPdfUrl,
   saveArxivPdf,

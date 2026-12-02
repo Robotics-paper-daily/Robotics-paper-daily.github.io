@@ -153,7 +153,7 @@ test("_start passes the exact bundled skill and app cache to Claude", (t) => {
   job.state = "canceled";
 });
 
-test("_start routes Codex through its adapter with exact skill, cache, and model settings", (t) => {
+test("_start routes Codex through its adapter with exact skill, cache, and model settings", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "paperreader-codex-boundary-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const vault = path.join(root, "vault");
@@ -191,6 +191,8 @@ test("_start routes Codex through its adapter with exact skill, cache, and model
   });
 
   queue._start(job, settings);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
 
   assert.ok(captured);
   assert.strictEqual(captured.codexPath, process.execPath);

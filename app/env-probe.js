@@ -17,6 +17,7 @@ const {
 } = require("./spawn-codex");
 const { resolveClaudePath, enrichedPath } = require("./spawn-claude");
 const { resolveTraePath } = require("./spawn-trae");
+const spawnCodex = require("./spawn-codex");
 const {
   hasPaperReadingSkill,
   findBundledPaperReadingSkill,
@@ -442,6 +443,46 @@ function probePythonCandidate({ command, prefixArgs }, options = {}, platform = 
   }
 }
 
+function samePath(a, b) {
+  if (!a || !b) return false;
+  const canonical = (value) => {
+    let resolved = path.resolve(value);
+    try {
+      resolved = fs.realpathSync.native(resolved);
+    } catch {}
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return canonical(a) === canonical(b);
+}
+
+// Every Codex on this machine, and whether an explicitly configured path is
+// shadowing a newer one (an npm global never updates itself; the desktop app's
+// CLI does).
+function describeCodexInstalls(configuredPath, probed, listInstalls) {
+  let installs = [];
+  try {
+    installs = listInstalls() || [];
+  } catch {
+    installs = [];
+  }
+  const explicit = !!(typeof configuredPath === "string" && configuredPath.trim());
+  const current = installs.find((install) => samePath(install.path, probed.path)) || null;
+  const newest = installs[0] || null;
+  const newer =
+    explicit &&
+    newest &&
+    (!current || !samePath(newest.path, current.path)) &&
+    spawnCodex.compareCodexVersions(newest.version, current ? current.version : probed.version) > 0
+      ? { path: newest.path, version: newest.version, source: newest.source }
+      : null;
+  return {
+    installs,
+    selection: explicit ? "explicit" : "auto",
+    source: current ? current.source : "",
+    newer,
+  };
+}
+
 function probeEnv(settings, options = {}) {
   const s = settings || {};
   const provider = ["codex", "claude", "trae"].includes(s.provider) ? s.provider : "codex";
@@ -494,6 +535,17 @@ function probeEnv(settings, options = {}) {
     provider === "codex"
       ? (options.probeCodex || probeCodex)(resolveCodexPath(s.codexPath))
       : inactive(s.codexPath);
+  if (provider === "codex") {
+    Object.assign(
+      codex,
+      describeCodexInstalls(s.codexPath, codex, options.listCodexInstalls || spawnCodex.listCodexInstalls)
+    );
+    codex.upstream = spawnCodex.describeCodexUpstream(
+      Object.prototype.hasOwnProperty.call(options, "codexHome")
+        ? options.codexHome
+        : resolveCodexHome(process.env)
+    );
+  }
   const claude =
     provider === "claude"
       ? probeCli("claude", resolveClaudePath(s.claudePath), ["--version"])
@@ -519,6 +571,7 @@ function probeEnv(settings, options = {}) {
 
 module.exports = {
   probeEnv,
+  describeCodexUpstream: spawnCodex.describeCodexUpstream,
   detectDefaults,
   isVault,
   hasSkill,
