@@ -8,7 +8,7 @@
 |---|---|---|
 | Project overview and quick start | This file | [README_ZH.md](README_ZH.md) |
 | PaperReader user and developer guide | [app/README.md](app/README.md) | [app/README_ZH.md](app/README_ZH.md) |
-| v0.3.1 release notes | [RELEASES_NOTES.md](RELEASES_NOTES.md) | [RELEASES_NOTES_ZH.md](RELEASES_NOTES_ZH.md) |
+| v0.4.0 release notes | [RELEASES_NOTES.md](RELEASES_NOTES.md) | [RELEASES_NOTES_ZH.md](RELEASES_NOTES_ZH.md) |
 | Security policy | [SECURITY.md](SECURITY.md) | [SECURITY_ZH.md](SECURITY_ZH.md) |
 | Contribution guide | [CONTRIBUTING.md](CONTRIBUTING.md) | [CONTRIBUTING_ZH.md](CONTRIBUTING_ZH.md) |
 | Maintainer release checklist | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | [RELEASE_CHECKLIST_ZH.md](RELEASE_CHECKLIST_ZH.md) |
@@ -23,46 +23,49 @@ rating, classifies the results, and publishes a searchable static archive.
 
 The public website is **read-only**. Browsing, search, daily
 reports, and outbound paper/translation links remain available in a normal
-browser, but **Add to Zotero** and **「帮我读」** are PaperReader desktop features.
+browser, but **Add to Zotero**, local **翻译** (translation), and **「帮我读」** are PaperReader desktop features.
 The browser is not asked to handle a local OneDrive folder, local credentials,
 or a local AI CLI.
 
-## v0.3.1: PaperReader for macOS and Windows
+## v0.4.0: PaperReader for macOS and Windows
 
 PaperReader is the local companion app for the archive. From a paper card it can:
 
-- save a validated arXiv PDF to a OneDrive-backed Zotero linked-attachment
-  directory and create the matching Zotero item;
+- save a validated arXiv PDF (and optional local Chinese translation PDF) to a
+  OneDrive-backed Zotero linked-attachment directory and create or update the
+  matching Zotero item;
+- download arXiv LaTeX sources, translate paper prose via an OpenAI-compatible
+  endpoint, compile a Chinese PDF locally with XeLaTeX, and compare original and
+  translated PDFs side by side;
 - deep-read the paper with a locally logged-in OpenAI Codex CLI (`codex`),
   Claude Code CLI, or TraeCode CLI;
-- write a structured note to an Obsidian vault, show progress, and reopen notes
-  that already exist;
+- write a structured note to an Obsidian vault and open notes directly in an
+  in-app reader tab (with formulas, diagrams, and optional PDF pane) or in Obsidian;
 - fetch the newest published reports on launch, with cache and bundled-snapshot
   fallbacks.
 
-PaperReader v0.3.1 is available on [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1).
+PaperReader v0.4.0 is available on [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0).
 
-| Platform | v0.3.1 status |
+| Platform | v0.4.0 status |
 |---|---|
-| macOS 12+ (`arm64`, `x64`) | DMGs available; unsigned and unnotarized |
-| Windows 10 and Windows 11 (`x64`) | NSIS installer available; unsigned |
+| macOS 12+ (`arm64`, `x64`) | DMGs available; unsigned and unnotarized (CI tests and binary/DMG audits passed) |
+| Windows 10 and Windows 11 (`x64`) | NSIS installer available; unsigned (v0.4.0 changes tested locally) |
 | Windows `arm64` | Not built |
 | Linux | Unsupported; no installer or validated end-to-end workflow |
 
-Windows includes Zotero saving, AI reading, and Obsidian notes. Some real-device
-checks, including OneDrive sync states, remain pending; see the
+Functional changes in v0.4.0 were tested locally on Windows 10/11 `x64`; the macOS DMGs pass CI tests and binary/DMG audits without separate physical-Mac workflow testing in this cycle. Remaining platform checks are tracked in the
 [Windows roadmap and acceptance record](docs/WINDOWS_ROADMAP.md).
 
 ## Install PaperReader
 
 Download the installer for your machine from the
-[v0.3.1 release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1):
+[v0.4.0 release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0):
 
 | Machine | Installer |
 |---|---|
-| Apple Silicon Mac (M1/M2/M3/M4 and newer) | `PaperReader-0.3.1-arm64.dmg` |
-| Intel Mac | `PaperReader-0.3.1-x64.dmg` |
-| Windows 10/11 PC (`x64`) | `PaperReader-0.3.1-x64-Setup.exe` |
+| Apple Silicon Mac (M1/M2/M3/M4 and newer) | `PaperReader-0.4.0-arm64.dmg` |
+| Intel Mac | `PaperReader-0.4.0-x64.dmg` |
+| Windows 10/11 PC (`x64`) | `PaperReader-0.4.0-x64-Setup.exe` |
 
 Download `SHA256SUMS.txt` from the same release and verify before opening. On
 macOS:
@@ -70,23 +73,23 @@ macOS:
 ```bash
 cd ~/Downloads
 # Apple Silicon:
-grep 'PaperReader-0.3.1-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 # Intel:
-grep 'PaperReader-0.3.1-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 cd "$env:USERPROFILE\Downloads"
-Get-FileHash .\PaperReader-0.3.1-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\PaperReader-0.4.0-x64-Setup.exe -Algorithm SHA256
 # Compare the printed hash with the Setup.exe line in SHA256SUMS.txt.
 ```
 
 or in Git Bash:
 
 ```bash
-grep 'PaperReader-0.3.1-x64-Setup.exe$' SHA256SUMS.txt | sha256sum -c -
+grep 'PaperReader-0.4.0-x64-Setup.exe$' SHA256SUMS.txt | sha256sum -c -
 ```
 
 Run the line for the downloaded file; it must report `OK` (or a hash that
@@ -459,7 +462,7 @@ npm test
 npm start
 ```
 
-PaperReader v0.3.1 uses Electron 43 and electron-builder 26. The locked install
+PaperReader v0.4.0 uses Electron 43 and electron-builder 26. The locked install
 is reproducible from `app/package-lock.json`.
 
 `app/run-windows.bat` is a source development helper, not a product installer.

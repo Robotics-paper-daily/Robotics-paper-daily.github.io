@@ -3,7 +3,7 @@
 [中文版本](RELEASE_CHECKLIST_ZH.md)
 
 Use this checklist for each release. The current packages cover macOS 12+
-(Apple Silicon and Intel) and Windows 10/11 (x64). v0.3.1 has been published;
+(Apple Silicon and Intel) and Windows 10/11 (x64). v0.4.0 has been published;
 this reusable checklist is not its completed acceptance record.
 
 For the next release, record the tested commit, installer checksums, operating

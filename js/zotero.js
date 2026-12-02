@@ -4,7 +4,7 @@
 // PDF bytes are committed to the configured OneDrive-backed linked attachment
 // directory by the Electron main process before this client creates metadata.
 //
-// Behaviour under load (many concurrent Adds at once):
+// Behaviour under load (many Adds and translation copies at once):
 // - Every request goes through one scheduler per client: at most
 //   MAX_CONCURRENT_REQUESTS in flight, writes first, and a client-wide pause
 //   whenever Zotero asks for one (Backoff on any response, Retry-After on
@@ -44,6 +44,10 @@
   // removed by PaperReader. Unmarked matches remain visible as library
   // presence, but are always treated as user-owned/read-only.
   const PAPERREADER_MANAGED_TAG = "paperreader-managed-v1";
+  // Marks the second linked-file attachment of a managed item: the App's local
+  // Chinese translation PDF. Only an attachment carrying this tag (plus the
+  // `.zh` path shape the Saver checks) may ever be replaced by PaperReader.
+  const PAPERREADER_TRANSLATION_TAG = "paperreader-translation-v1";
   // `/items/top` can also contain standalone files and notes. They are not
   // bibliographic parent items and must not make a paper look bound merely
   // because a filename/note happens to contain an arXiv ID.
@@ -1423,5 +1427,6 @@
   global.extractArxivId = extractArxivId;
   global.baseArxivId = baseArxivId;
   global.PAPERREADER_MANAGED_TAG = PAPERREADER_MANAGED_TAG;
+  global.PAPERREADER_TRANSLATION_TAG = PAPERREADER_TRANSLATION_TAG;
   global.ZOTERO_REQUEST_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 })(window);

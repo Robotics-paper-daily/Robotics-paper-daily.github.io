@@ -3,7 +3,7 @@
 [English](RELEASE_CHECKLIST.md)
 
 本清单供每次发布使用。当前安装包覆盖 macOS 12+（Apple Silicon 和 Intel）与
-Windows 10/11（x64）。v0.3.1 已发布；本清单是可复用模板，不代表该版本的验收
+Windows 10/11（x64）。v0.4.0 已发布；本清单是可复用模板，不代表该版本的验收
 已经全部完成。
 
 准备下一次发布时，记录测试的 commit、安装包校验和、操作系统与检查结果。完成

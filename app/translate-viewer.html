@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="loading">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>译文</title>
+    <link rel="stylesheet" href="vendor/pdfjs/pdf_viewer.css" />
+    <link rel="stylesheet" href="translate-viewer.css" />
+    <script type="module" src="translate-viewer.js"></script>
+  </head>
+  <body>
+    <header class="tv-toolbar" role="toolbar" aria-label="译文阅读工具栏">
+      <div class="tv-title" id="tv-title"></div>
+      <div class="tv-controls" id="tv-controls">
+        <div class="tv-seg-group" id="tv-layout" role="radiogroup" aria-label="布局">
+          <button type="button" class="tv-seg" role="radio" data-layout="zh" aria-checked="true" title="只看中文译文">译文</button>
+          <button type="button" class="tv-seg" role="radio" data-layout="orig" aria-checked="false" title="只看英文原文">原文</button>
+          <button type="button" class="tv-seg" role="radio" data-layout="split" aria-checked="false" title="译文与原文并排对照">对照</button>
+        </div>
+        <button type="button" class="tv-btn" id="tv-swap" aria-pressed="false" title="交换左右两栏（对照模式）">
+          <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15"></path><path d="M15 4l4 4-4 4"></path><path d="M20 16H5"></path><path d="M9 12l-4 4 4 4"></path></svg>
+          <span class="tv-label">交换左右</span>
+        </button>
+        <button type="button" class="tv-btn tv-toggle" id="tv-sync" aria-pressed="true" title="同步滚动：滚动一侧时另一侧移动相同距离（对照模式）">
+          <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20V4"></path><path d="M4 8l4-4 4 4"></path><path d="M16 4v16"></path><path d="M12 16l4 4 4-4"></path></svg>
+          <span class="tv-label">同步滚动</span>
+        </button>
+        <span class="tv-note" id="tv-note" hidden>
+          <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 7.5v.5"></path></svg>
+          <span>未保存原文 PDF</span>
+        </span>
+        <span class="tv-sep" aria-hidden="true"></span>
+        <div class="tv-zoom" role="group" aria-label="缩放">
+          <button type="button" class="tv-icon-btn" id="tv-zoom-out" title="缩小（Ctrl −）" aria-label="缩小">
+            <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"></path></svg>
+          </button>
+          <span class="tv-zoom-value" id="tv-zoom-value" aria-live="off">100%</span>
+          <button type="button" class="tv-icon-btn" id="tv-zoom-in" title="放大（Ctrl +）" aria-label="放大">
+            <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"></path><path d="M12 6v12"></path></svg>
+          </button>
+        </div>
+        <button type="button" class="tv-btn tv-toggle" id="tv-fit" aria-pressed="true" title="适合宽度（Ctrl 0）">
+          <svg class="tv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"></path><path d="M6.5 8.5L3 12l3.5 3.5"></path><path d="M17.5 8.5L21 12l-3.5 3.5"></path></svg>
+          <span class="tv-label">适合宽度</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="tv-panes" id="tv-panes" data-layout="zh" data-swap="0">
+      <section class="tv-pane" id="tv-pane-zh" data-pane="zh" data-status="loading" aria-label="中文译文">
+        <div class="tv-pane-head">
+          <span class="tv-pane-label"><span class="tv-dot" aria-hidden="true"></span>中文译文</span>
+          <span class="tv-page" id="tv-page-zh"></span>
+        </div>
+        <div class="tv-pane-body">
+          <div class="tv-scroll" id="tv-scroll-zh" tabindex="0"><div class="pdfViewer"></div></div>
+          <div class="tv-status" id="tv-status-zh"><span class="tv-spinner" aria-hidden="true"></span><span>正在加载译文…</span></div>
+        </div>
+      </section>
+      <div class="tv-divider" aria-hidden="true"></div>
+      <section class="tv-pane" id="tv-pane-orig" data-pane="orig" data-status="loading" aria-label="英文原文">
+        <div class="tv-pane-head">
+          <span class="tv-pane-label"><span class="tv-dot" aria-hidden="true"></span>英文原文</span>
+          <span class="tv-page" id="tv-page-orig"></span>
+        </div>
+        <div class="tv-pane-body">
+          <div class="tv-scroll" id="tv-scroll-orig" tabindex="0"><div class="pdfViewer"></div></div>
+          <div class="tv-status" id="tv-status-orig"><span class="tv-spinner" aria-hidden="true"></span><span>正在加载原文…</span></div>
+        </div>
+      </section>
+    </main>
+
+    <div class="tv-error" id="tv-error" role="alert" hidden>
+      <div class="tv-error-card">
+        <svg class="tv-error-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path><path d="M12 11.5v4"></path><path d="M12 18.5v.01"></path></svg>
+        <div class="tv-error-title" id="tv-error-title">无法打开译文</div>
+        <div class="tv-error-detail" id="tv-error-detail"></div>
+        <div class="tv-error-hint" id="tv-error-hint"></div>
+      </div>
+    </div>
+  </body>
+</html>

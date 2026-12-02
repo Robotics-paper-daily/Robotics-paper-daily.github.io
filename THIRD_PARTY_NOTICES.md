@@ -23,6 +23,55 @@ by those components or in generated release artifacts.
 - [MiniSearch](https://github.com/lucaong/minisearch) — MIT License, copyright
   Luca Ongaro and contributors. A browser build is bundled for local App search;
   the public search page may load it from a CDN.
+- [PDF.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist` 6.5.438) — Apache
+  License 2.0, copyright Mozilla Foundation and contributors. Unmodified
+  `pdf.min.mjs`, `pdf.worker.min.mjs`, `pdf_viewer.mjs`, `pdf_viewer.css` and
+  the viewer images it references are bundled in `app/vendor/pdfjs/` (with the
+  license text) for the App's side-by-side translation reader and the note
+  reader's PDF pane.
+- [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3 — MIT
+  License, copyright Vitaly Puzrin, Alex Kocharin and contributors. Its
+  unmodified standalone browser build `markdown-it.esm.min.mjs` is bundled in
+  `app/vendor/markdown-it/` (with the license text) for the App's in-app note
+  reader. That build inlines entities (BSD-2-Clause), linkify-it, mdurl,
+  punycode.js and uc.micro (MIT) and four small `@oxc-project/runtime` helpers
+  (MIT); their license texts are in
+  `app/vendor/markdown-it/THIRD_PARTY_LICENSES.txt`. The versions, npm tarball
+  checksums and SHA-256 hashes of this and the following note-reader files are
+  recorded in `app/vendor/VENDOR-MANIFEST.json`.
+- [markdown-it-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly)
+  3.0.0 — MIT License, copyright Tatsunori Uchino, Vitaly Puzrin and Alex
+  Kocharin — with its dependency
+  [get-east-asian-width](https://github.com/sindresorhus/get-east-asian-width)
+  1.7.0 — MIT License, copyright Sindre Sorhus. Both are bundled in
+  `app/vendor/markdown-it-cjk-friendly/` (with their license texts) so that
+  emphasis next to CJK punctuation renders as in Obsidian. The only local
+  changes are module specifiers: the plugin imports
+  `./get-east-asian-width/index.mjs` instead of the package name, and the
+  get-east-asian-width files are renamed from `.js` to `.mjs` with their
+  relative imports adjusted to match.
+- [KaTeX](https://github.com/KaTeX/KaTeX) 0.19.1 — MIT License, copyright Khan
+  Academy and other contributors. Unmodified `katex.min.js`, `katex.min.css`,
+  the 20 KaTeX `woff2` fonts and the `copy-tex` extension are bundled in
+  `app/vendor/katex/` (with the license text) to typeset formulas in the note
+  reader.
+- [DOMPurify](https://github.com/cure53/DOMPurify) 3.4.17 — dual licensed under
+  the Mozilla Public License 2.0 or the Apache License 2.0; PaperReader uses it
+  under the Apache License 2.0. Copyright Cure53 and other contributors. The
+  unmodified `purify.min.js` is bundled in `app/vendor/dompurify/` with the
+  Apache License 2.0 text; it sanitizes note content and diagrams in the note
+  reader.
+- [Mermaid](https://github.com/mermaid-js/mermaid) 12.3.0, as the
+  `@mermaid-js/tiny` build — MIT License, copyright Knut Sveidqvist and
+  contributors. The unmodified single-file `mermaid.tiny.js` is bundled in
+  `app/vendor/mermaid/` (with the license text) to draw flowcharts in the note
+  reader. It contains third-party code under the MIT, ISC, BSD-3-Clause,
+  Apache-2.0 and Unlicense licenses (among others d3, dagre-d3-es, cytoscape,
+  chevrotain, Langium with its language-server libraries, js-yaml and
+  DOMPurify); their license texts are collected in
+  `app/vendor/mermaid/THIRD_PARTY_LICENSES.txt`. The tiny build contains no ELK
+  layout engine (elkjs, EPL-2.0 OR GPL-3.0-or-later), and PaperReader does not
+  ship ELK in any form.
 - [Motion / Framer Motion](https://github.com/motiondivision/motion) — MIT
   License. Public report templates may load the browser build from a CDN.
 - [electron-builder](https://github.com/electron-userland/electron-builder) and
@@ -51,8 +100,17 @@ The following are not bundled libraries and are not operated by this project:
   own local CLI. TraeCode remains available only to users who independently
   received a supported CLI build and account;
 - DeepSeek (or a configured compatible endpoint) scores papers in the publishing
-  workflow; and
-- [hjfy.top](https://hjfy.top) provides outbound bilingual-reading links.
+  workflow;
+- an OpenAI-compatible model API chosen by the user (for example a local
+  gateway such as magpie, Ollama or LM Studio) translates paper prose for the
+  App's local full-text translation; PaperReader does not operate or bundle
+  it;
+- [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/), with
+  the `ctex` package, are installed separately by the user and compile
+  translated papers; they are not bundled; and
+- [hjfy.top](https://hjfy.top) provides outbound bilingual-reading links on the
+  public website. The App's local translation is an independent
+  implementation and does not use hjfy.top.
 
 Names and trademarks belong to their respective owners. Integration or linking
 does not imply sponsorship or endorsement. Review each service's terms, privacy

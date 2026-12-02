@@ -6,8 +6,8 @@ Robotics Daily Papers 同时包含自动生成的公开论文归档与 PaperRead
 必须保持既有信任边界：网页只读；凭据访问、文件写入、Zotero 操作和 AI CLI 启动
 由可信应用层控制。
 
-PaperReader v0.3.1 已提供 macOS 12+（Apple Silicon 和 Intel）与 Windows 10/11
-（x64）安装包。[GitHub Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1)
+PaperReader v0.4.0 已提供 macOS 12+（Apple Silicon 和 Intel）与 Windows 10/11
+（x64）安装包。[GitHub Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0)
 包含两份 DMG、一份 Windows Setup 安装包和 `SHA256SUMS.txt`。Windows 的实现
 与待完成的平台验证见 [Windows 路线图](docs/WINDOWS_ROADMAP_ZH.md)。
 

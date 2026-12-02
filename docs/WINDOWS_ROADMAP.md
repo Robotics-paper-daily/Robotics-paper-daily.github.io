@@ -2,15 +2,15 @@
 
 [中文版本](WINDOWS_ROADMAP_ZH.md)
 
-PaperReader v0.3.1 includes the first Windows installer. This document tracks
-the Windows implementation, available verification evidence, and remaining
-acceptance work.
+PaperReader has included a Windows installer since v0.3.1 and is currently at
+v0.4.0. This document tracks the Windows implementation, available verification
+evidence, and remaining acceptance work.
 
 ## 1. Published version
 
-The [v0.3.1 Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1)
-contains `PaperReader-0.3.1-x64-Setup.exe` for Windows 10/11 (x64), two macOS
-DMGs, and a combined `SHA256SUMS.txt`.
+The [v0.4.0 Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0)
+contains `PaperReader-0.4.0-x64-Setup.exe` for Windows 10/11 (x64), two macOS
+DMGs, and a combined `SHA256SUMS.txt`. Functional changes in v0.4.0 were tested locally on Windows 10/11 x64.
 
 The Windows package is an unsigned NSIS installer. It installs per user, allows
 the installation directory to be selected, and uses manual upgrades: quit the
@@ -23,7 +23,7 @@ additional architectures remain future work. Verify the installer checksum;
 do not globally disable Windows security controls. `app/run-windows.bat` is a
 source-development helper, not a downloadable release package.
 
-## 2. Implemented in v0.3.1
+## 2. Implemented on Windows
 
 ### Zotero and OneDrive
 
@@ -70,7 +70,7 @@ source-development helper, not a downloadable release package.
 
 ## 3. Verification evidence and limits
 
-The v0.3.1 release assets and the build workflow provide evidence for packaging
+The release assets and the build workflow provide evidence for packaging
 and the automated checks above. Tests cover Windows profile paths, OneDrive
 root validation and attribute responses, interpreter discovery, process
 adapters, and release auditing. Relevant tests include:

@@ -8,7 +8,7 @@
 |---|---|---|
 | 项目概览与快速开始 | 本文件 | [README.md](README.md) |
 | PaperReader 用户与开发说明 | [app/README_ZH.md](app/README_ZH.md) | [app/README.md](app/README.md) |
-| v0.3.1 版本说明 | [RELEASES_NOTES_ZH.md](RELEASES_NOTES_ZH.md) | [RELEASES_NOTES.md](RELEASES_NOTES.md) |
+| v0.4.0 版本说明 | [RELEASES_NOTES_ZH.md](RELEASES_NOTES_ZH.md) | [RELEASES_NOTES.md](RELEASES_NOTES.md) |
 | 安全政策 | [SECURITY_ZH.md](SECURITY_ZH.md) | [SECURITY.md](SECURITY.md) |
 | 贡献指南 | [CONTRIBUTING_ZH.md](CONTRIBUTING_ZH.md) | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 维护者发布检查清单 | [RELEASE_CHECKLIST_ZH.md](RELEASE_CHECKLIST_ZH.md) | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
@@ -21,65 +21,67 @@ Robotics Daily Papers 是一个机器人学 arXiv 每日摘要项目。GitHub Ac
 再由 LLM 评分与分类，最终发布为可搜索的静态归档。
 
 公开网页是**只读站点**：普通浏览器可以查看、搜索每日论文，
-并打开论文或翻译链接；**Add to Zotero** 与 **「帮我读」** 只在 PaperReader
+并打开论文或翻译链接；**Add to Zotero**、本地 **翻译** 与 **「帮我读」** 只在 PaperReader
 桌面应用中提供。网页不会接触本机 OneDrive 目录、本地凭据或 AI CLI。
 
-## v0.3.1：macOS 与 Windows 版 PaperReader
+## v0.4.0：macOS 与 Windows 版 PaperReader
 
 PaperReader 是论文站的本地配套应用。它可以直接从论文卡片完成：
 
-- 将经过校验的 arXiv PDF 写入 OneDrive 内的 Zotero 链接附件目录，
-  并创建对应 Zotero 条目；
+- 将经过校验的 arXiv PDF（以及本地生成的中文译文 PDF）写入 OneDrive 内的 Zotero
+  链接附件目录，并创建或更新对应 Zotero 条目；
+- 在本机下载 arXiv LaTeX 源码，调用 OpenAI 兼容模型接口翻译正文并用 XeLaTeX 编译
+  中文 PDF，支持中英双栏同步阅读与缺漏段落补译；
 - 调用本机已登录的 OpenAI Codex CLI（`codex`）、Claude Code CLI 或
   TraeCode CLI 深读论文；
-- 把结构化笔记写入 Obsidian vault、展示实时进度并打开已有笔记；
+- 把结构化笔记写入 Obsidian vault，并在应用内阅读页直接查看笔记、公式、流程图与
+  对照 PDF，或跳转至 Obsidian 打开；
 - 启动时获取最新公开报告，失败时回退到本地缓存或内置快照。
 
-PaperReader v0.3.1 已发布，可从 [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1) 下载。
+PaperReader v0.4.0 已发布，可从 [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0) 下载。
 
-| 平台 | v0.3.1 状态 |
+| 平台 | v0.4.0 状态 |
 |---|---|
-| macOS 12+（`arm64`、`x64`） | 已提供 DMG；未签名、未公证 |
-| Windows 10 与 Windows 11（`x64`） | 已提供 NSIS 安装包；未签名 |
+| macOS 12+（`arm64`、`x64`） | 已提供 DMG；未签名、未公证（通过 CI 测试与二进制/DMG 审计） |
+| Windows 10 与 Windows 11（`x64`） | 已提供 NSIS 安装包；未签名（v0.4.0 功能已在本机实测） |
 | Windows `arm64` | 未构建 |
 | Linux | 不支持；没有安装包或经过验证的端到端流程 |
 
-Windows 版已包含 Zotero 保存、AI 精读和 Obsidian 笔记功能。部分实机检查仍待完成，
-包括不同 OneDrive 同步状态的验证，详见 [Windows 路线图与验收记录](docs/WINDOWS_ROADMAP_ZH.md)。
+v0.4.0 的改动已在 Windows 10/11 `x64` 本机完成测试；macOS DMG 通过了 CI 测试与产物审计，本轮尚未在 macOS 实机上单独重跑完整交互。更多平台验收项详见 [Windows 路线图与验收记录](docs/WINDOWS_ROADMAP_ZH.md)。
 
 ## 安装 PaperReader
 
-从 [v0.3.1 发布页](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1)
+从 [v0.4.0 发布页](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0)
 下载与设备匹配的安装包：
 
 | 设备 | 安装包 |
 |---|---|
-| Apple Silicon Mac（M1/M2/M3/M4 及更新） | `PaperReader-0.3.1-arm64.dmg` |
-| Intel Mac | `PaperReader-0.3.1-x64.dmg` |
-| Windows 10/11 PC（`x64`） | `PaperReader-0.3.1-x64-Setup.exe` |
+| Apple Silicon Mac（M1/M2/M3/M4 及更新） | `PaperReader-0.4.0-arm64.dmg` |
+| Intel Mac | `PaperReader-0.4.0-x64.dmg` |
+| Windows 10/11 PC（`x64`） | `PaperReader-0.4.0-x64-Setup.exe` |
 
 同时下载 `SHA256SUMS.txt`，打开安装包前先校验。macOS：
 
 ```bash
 cd ~/Downloads
 # Apple Silicon：
-grep 'PaperReader-0.3.1-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 # Intel：
-grep 'PaperReader-0.3.1-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 Windows（PowerShell）：
 
 ```powershell
 cd "$env:USERPROFILE\Downloads"
-Get-FileHash .\PaperReader-0.3.1-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\PaperReader-0.4.0-x64-Setup.exe -Algorithm SHA256
 # 将输出哈希与 SHA256SUMS.txt 中 Setup.exe 那一行对比。
 ```
 
 或在 Git Bash 中：
 
 ```bash
-grep 'PaperReader-0.3.1-x64-Setup.exe$' SHA256SUMS.txt | sha256sum -c -
+grep 'PaperReader-0.4.0-x64-Setup.exe$' SHA256SUMS.txt | sha256sum -c -
 ```
 
 只运行与已下载文件对应的命令；必须显示 `OK`（或哈希与清单完全一致），不匹配时
@@ -407,7 +409,7 @@ npm test
 npm start
 ```
 
-PaperReader v0.3.1 使用 Electron 43 与 electron-builder 26；
+PaperReader v0.4.0 使用 Electron 43 与 electron-builder 26；
 `app/package-lock.json` 提供锁定的可复现安装。
 
 `app/run-windows.bat` 是源码开发辅助脚本，不是产品安装包。

@@ -17,6 +17,13 @@
     window.paperBridge ||
     (reportBridge && reportBridge.appEnabled ? reportBridge : null);
   if (!bridge) return; // public site / not in the app — leave buttons hidden
+  // The in-app note reader is reachable only through the sandboxed report RPC.
+  // The legacy same-frame bridge's viewNote takes a selector, so that path
+  // keeps opening notes in Obsidian.
+  const inAppReader =
+    bridge === reportBridge &&
+    typeof bridge.viewNote === "function" &&
+    typeof bridge.viewJobNote === "function";
 
   // Reveal the .read-btn buttons (mirrors how like.js adds `zotero-mode`).
   document.body.classList.add("app-mode");
@@ -112,7 +119,19 @@
     ),
   };
 
-  // Render a button's visual state. `state` ∈ idle|queued|running|done|error.
+  const NOTE_TITLE = inAppReader
+    ? "在 PaperReader 中阅读笔记（按住 Ctrl/⌘ 或 Shift 点击：在 Obsidian 中打开）"
+    : "在 Obsidian 中打开这篇笔记";
+  const READ_TITLES = {
+    idle: "用本地 AI CLI 精读这篇并生成 Obsidian 笔记",
+    queued: "排队中；可在右侧「阅读任务」中取消",
+    running: "正在精读；可在右侧「阅读任务」中取消",
+    done: NOTE_TITLE,
+    read: NOTE_TITLE,
+    error: "读取失败，点击重试",
+  };
+
+  // Render a button's visual state. `state` ∈ idle|queued|running|done|read|error.
   function setReadBtn(btn, state, labelText) {
     btn.dataset.state = state;
     btn.classList.toggle("running", state === "queued" || state === "running");
@@ -131,12 +150,13 @@
           idle: "帮我读",
           queued: "排队中",
           running: "读取中",
-          done: "已生成",
+          done: "读笔记",
           read: "笔记",
           error: "失败·重试",
         }[state] ||
         "帮我读";
     }
+    btn.title = READ_TITLES[state] || READ_TITLES.idle;
   }
 
   // Manual 已读 marker on a note-having card (B style: corner badge + left
@@ -210,6 +230,8 @@
   const papers = readPapersData();
   // paperIndex (string) → button, so progress events can find their card.
   const btnByIndex = new Map();
+  // lower-case base arXiv id → buttons of that paper (note-status events).
+  const btnByBaseId = new Map();
 
   function startRead(btn, paper) {
     setReadBtn(btn, "queued");
@@ -239,20 +261,49 @@
       });
   }
 
-  function onClick(btn, paper) {
+  // Surface a note that can't be opened instead of failing silently.
+  function reportOpen(r) {
+    if (!r || !r.ok) showToast("找不到这篇笔记：它可能已在 Obsidian 中移动、重命名或删除", "error");
+  }
+  function reportOpenError(e) {
+    showToast(`打开笔记失败：${e.message}`, "error");
+  }
+
+  // done / read: open the note in the app's reader tab, or in Obsidian with
+  // Ctrl/⌘ or Shift held (and always with the legacy same-frame bridge).
+  function openNoteFor(btn, toObsidian) {
+    const inApp = inAppReader && !toObsidian;
+    let call = null;
+    if (btn.dataset.notePath) {
+      call = inApp ? bridge.viewNote(btn.dataset.notePath) : bridge.openNote(btn.dataset.notePath);
+    } else if (btn.dataset.jobId) {
+      call = inApp ? bridge.viewJobNote(btn.dataset.jobId) : bridge.openInObsidian(btn.dataset.jobId);
+    }
+    if (call) Promise.resolve(call).then(reportOpen, reportOpenError);
+  }
+
+  function onClick(btn, paper, e) {
     const state = btn.dataset.state || "idle";
     if (state === "queued" || state === "running") return; // dedup; cancel via sidebar
-    if (state === "done") {
-      if (btn.dataset.jobId) bridge.openInObsidian(btn.dataset.jobId);
-      return;
-    }
-    if (state === "read") {
-      // already read in a prior session → open the existing note
-      if (btn.dataset.notePath) bridge.openNote(btn.dataset.notePath);
+    if (state === "done" || state === "read") {
+      openNoteFor(btn, !!(e && (e.ctrlKey || e.metaKey || e.shiftKey)));
       return;
     }
     // idle or error → (re)start the read
     startRead(btn, paper);
+  }
+
+  // The shell reports that a paper of this page has a note now, or that the
+  // note's 已读 checkbox changed. Running and done buttons keep their state.
+  function applyNoteStatus(status) {
+    const s = status && typeof status === "object" ? status : {};
+    if (typeof s.noteRef !== "string" || !/^nr_[A-Za-z0-9-]{1,80}$/.test(s.noteRef)) return;
+    const key = typeof s.baseId === "string" ? s.baseId.toLowerCase() : "";
+    for (const btn of btnByBaseId.get(key) || []) {
+      btn.dataset.notePath = s.noteRef;
+      if (btn.dataset.state === "idle") setReadBtn(btn, "read");
+      markCardRead(btn, s.read === true);
+    }
   }
 
   // Reflect a job's progress on its originating button (this page only).
@@ -363,8 +414,14 @@
         return;
       }
       btnByIndex.set(String(idx), btn);
+      const baseId = baseArxivId(extractArxivIdLocal(paper.url));
+      if (baseId) {
+        const key = baseId.toLowerCase();
+        if (!btnByBaseId.has(key)) btnByBaseId.set(key, []);
+        btnByBaseId.get(key).push(btn);
+      }
       setReadBtn(btn, "idle");
-      btn.addEventListener("click", () => onClick(btn, paper));
+      btn.addEventListener("click", (e) => onClick(btn, paper, e));
     });
 
     // Keep the legacy direct hook for same-frame integrations, and subscribe to
@@ -373,6 +430,9 @@
     window.__readPaperReportFile = REPORT_FILE;
     if (bridge.onProgress) {
       bridge.onProgress(applyProgress);
+    }
+    if (typeof bridge.onNoteStatus === "function") {
+      bridge.onNoteStatus(applyNoteStatus);
     }
 
     // Restore button state for jobs already running/finished for THIS report,
@@ -410,16 +470,16 @@
         .then((map) => {
           if (!map) return;
           btnByIndex.forEach((btn, idxStr) => {
-            if (btn.dataset.state !== "idle") return;
             const paper = papers[parseInt(idxStr, 10)];
             if (!paper) return;
             const id = baseArxivId(extractArxivIdLocal(paper.url));
-            const entry = id && map[id];
-            if (entry) {
-              btn.dataset.notePath = entry.rel;
-              setReadBtn(btn, "read"); // blue 笔记 button (opens the note)
-              markCardRead(btn, entry.read); // manual 已读 marker (from the note's checkbox)
-            }
+            const entry = id && (map[id] || map[id.toLowerCase()]);
+            if (!entry) return;
+            // Every button of the paper learns its note (a done or running card
+            // opens it too); only idle ones turn into the blue 笔记 button.
+            btn.dataset.notePath = entry.rel;
+            if (btn.dataset.state === "idle") setReadBtn(btn, "read");
+            markCardRead(btn, entry.read); // manual 已读 marker (from the note's checkbox)
           });
         })
         .catch(() => {});

@@ -14,6 +14,8 @@
   const zoteroEnabled = appEnabled && params.get("zotero") === "1";
   const pending = new Map();
   const progressSubscribers = new Set();
+  const translateSubscribers = new Set();
+  const noteSubscribers = new Set();
   let sequence = 0;
   const reportFile = (window.location.pathname || "").split("/").pop() || "";
 
@@ -37,6 +39,7 @@
     if (
       [
         "paper:read",
+        "translate:start",
         "vault:openNote",
         "vault:setReadStatus",
         "job:openInObsidian",
@@ -102,6 +105,22 @@
     return () => progressSubscribers.delete(callback);
   }
 
+  // Local full-text translation jobs report on their own event so they never
+  // drive the 帮我读 buttons.
+  function onTranslateProgress(callback) {
+    if (typeof callback !== "function") return () => {};
+    translateSubscribers.add(callback);
+    return () => translateSubscribers.delete(callback);
+  }
+
+  // A paper of this report got a note, or its 已读 checkbox changed. Its own
+  // event, so it never drives the progress or translation subscribers.
+  function onNoteStatus(callback) {
+    if (typeof callback !== "function") return () => {};
+    noteSubscribers.add(callback);
+    return () => noteSubscribers.delete(callback);
+  }
+
   window.addEventListener("message", (event) => {
     // `origin` is intentionally not used here: a sandboxed report has an opaque
     // origin. The WindowProxy identity plus the private channel/envelope is the
@@ -122,6 +141,24 @@
 
     if (message.type === "event" && message.event === "progress") {
       for (const callback of progressSubscribers) {
+        try {
+          callback(message.payload);
+        } catch {}
+      }
+      return;
+    }
+
+    if (message.type === "event" && message.event === "translate-progress") {
+      for (const callback of translateSubscribers) {
+        try {
+          callback(message.payload);
+        } catch {}
+      }
+      return;
+    }
+
+    if (message.type === "event" && message.event === "note-status") {
+      for (const callback of noteSubscribers) {
         try {
           callback(message.payload);
         } catch {}
@@ -162,11 +199,23 @@
       reportFile,
     }),
     openInObsidian: (jobId) => request("job:openInObsidian", { jobId, reportFile }),
+    // In-app note reader: the shell opens a note tab; nothing comes back.
+    viewNote: (noteRef) => request("vault:viewNote", { noteRef, reportFile }),
+    viewJobNote: (jobId) => request("job:viewNote", { jobId, reportFile }),
+    onNoteStatus,
     zoteroAdd,
     zoteroRemove,
     zoteroList,
     zotero,
     onProgress,
+    // Local full-text translation (arXiv LaTeX source → Chinese PDF).
+    translate: (paper, paperIndex) => request("translate:start", { paper, paperIndex, reportFile }),
+    translationStatus: (baseIds) => request("translate:status", {
+      baseIds: Array.isArray(baseIds) ? baseIds : [],
+      reportFile,
+    }),
+    openTranslation: (baseId) => request("translate:open", { baseId, reportFile }),
+    onTranslateProgress,
   });
 
   window.PaperReaderReportBridge = bridge;

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="loading" data-csp-violations="0" data-mermaid-rendered="0" data-pdf-ready="0">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>笔记</title>
+    <link rel="stylesheet" href="vendor/katex/katex.min.css" />
+    <link rel="stylesheet" href="vendor/pdfjs/pdf_viewer.css" />
+    <link rel="stylesheet" href="note-viewer.css" />
+    <script src="vendor/dompurify/purify.min.js" defer></script>
+    <script src="vendor/katex/katex.min.js" defer></script>
+    <script src="vendor/katex/contrib/copy-tex.min.js" defer></script>
+    <script src="note-links.js" defer></script>
+    <script type="module" src="note-viewer.js"></script>
+  </head>
+  <body>
+    <header class="nv-toolbar" role="toolbar" aria-label="笔记阅读工具栏">
+      <button type="button" class="nv-btn nv-toggle" id="nv-toc-btn" aria-pressed="false" aria-controls="nv-toc" title="目录（T）">
+        <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"></path><path d="M4 12h11"></path><path d="M4 18h14"></path></svg>
+        <span class="nv-label">目录</span>
+      </button>
+      <div class="nv-title" id="nv-title"></div>
+      <div class="nv-controls" id="nv-controls">
+        <button type="button" class="nv-btn nv-toggle" id="nv-orig-btn" aria-pressed="false" aria-controls="nv-pdf" disabled>
+          <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path></svg>
+          <span class="nv-label">原文 PDF</span>
+        </button>
+        <button type="button" class="nv-btn nv-toggle" id="nv-zh-btn" aria-pressed="false" aria-controls="nv-pdf" disabled>
+          <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path><path d="M9 13h6"></path><path d="M9 17h4"></path></svg>
+          <span class="nv-label">中文译文</span>
+        </button>
+        <span class="nv-sep" aria-hidden="true"></span>
+        <div class="nv-font" role="group" aria-label="字号">
+          <button type="button" class="nv-icon-btn nv-font-btn" id="nv-font-dec" title="减小字号（Ctrl −）" aria-label="减小字号">A−</button>
+          <button type="button" class="nv-icon-btn nv-font-btn" id="nv-font-inc" title="增大字号（Ctrl +）" aria-label="增大字号">A+</button>
+        </div>
+        <button type="button" class="nv-btn nv-toggle" id="nv-find-btn" aria-pressed="false" aria-controls="nv-find" title="查找（Ctrl F）">
+          <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M20 20l-4.2-4.2"></path></svg>
+          <span class="nv-label">查找</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="nv-body" id="nv-body" data-toc="closed" data-pdf="closed" hidden>
+      <nav class="nv-toc" id="nv-toc" aria-label="目录" hidden>
+        <div class="nv-toc-head">
+          <span class="nv-toc-label">目录</span>
+          <button type="button" class="nv-toc-top" id="nv-toc-top" title="回到笔记开头">回到顶部</button>
+        </div>
+        <div class="nv-toc-list" id="nv-toc-list"></div>
+      </nav>
+
+      <main class="nv-main" id="nv-main">
+        <div class="nv-banners" id="nv-banners">
+          <div class="nv-banner nv-banner-warn" id="nv-banner-plain" role="status" hidden>
+            <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"></path><path d="M12 10v4.5"></path><path d="M12 17.5v.01"></path></svg>
+            <span>渲染失败，已按纯文本显示</span>
+          </div>
+          <button type="button" class="nv-banner nv-banner-action" id="nv-banner-updated" hidden>
+            <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
+            <span>笔记已更新 · 点击刷新</span>
+          </button>
+          <div class="nv-banner" id="nv-banner-unsupported" role="status" hidden>
+            <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 7.5v.5"></path></svg>
+            <span class="nv-banner-text" id="nv-banner-unsupported-text"></span>
+            <button type="button" class="nv-banner-close" id="nv-banner-unsupported-close" title="关闭提示" aria-label="关闭提示">
+              <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="nv-stage">
+          <div class="nv-scroll" id="nv-scroll" tabindex="0" aria-label="笔记正文">
+            <article class="nv-article" id="nv-article"></article>
+          </div>
+
+          <div class="nv-find" id="nv-find" role="search" hidden>
+            <input type="text" class="nv-find-input" id="nv-find-input" placeholder="在笔记中查找" aria-label="在笔记中查找" spellcheck="false" autocomplete="off" />
+            <span class="nv-find-count" id="nv-find-count" aria-live="polite"></span>
+            <button type="button" class="nv-btn nv-find-step" id="nv-find-prev" title="上一个（Shift Enter）" disabled>上一个</button>
+            <button type="button" class="nv-btn nv-find-step" id="nv-find-next" title="下一个（Enter）" disabled>下一个</button>
+            <button type="button" class="nv-icon-btn" id="nv-find-close" title="关闭（Esc）" aria-label="关闭查找">
+              <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
+            </button>
+          </div>
+
+          <div class="nv-toast" id="nv-toast" role="status" hidden>
+            <span class="nv-toast-text" id="nv-toast-text"></span>
+            <button type="button" class="nv-toast-action" id="nv-toast-action" hidden></button>
+          </div>
+        </div>
+      </main>
+
+      <div class="nv-splitter" id="nv-splitter" role="separator" aria-orientation="vertical" aria-label="调整 PDF 栏宽度" aria-controls="nv-pdf" tabindex="0" hidden></div>
+
+      <aside class="nv-pdf" id="nv-pdf" aria-label="PDF" hidden>
+        <div class="nv-pdf-head">
+          <div class="nv-seg-group" role="radiogroup" aria-label="PDF 来源">
+            <button type="button" class="nv-seg" role="radio" data-pdf-source="orig" aria-checked="false">原文</button>
+            <button type="button" class="nv-seg" role="radio" data-pdf-source="zh" aria-checked="false">译文</button>
+          </div>
+          <span class="nv-pdf-name" data-pdf="name" hidden></span>
+          <span class="nv-pdf-page" data-pdf="page"></span>
+          <span class="nv-pdf-spacer" aria-hidden="true"></span>
+          <div class="nv-pdf-zoom" role="group" aria-label="缩放">
+            <button type="button" class="nv-icon-btn" data-pdf="zoom-out" title="缩小（Ctrl −）" aria-label="缩小">
+              <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"></path></svg>
+            </button>
+            <button type="button" class="nv-icon-btn" data-pdf="zoom-in" title="放大（Ctrl +）" aria-label="放大">
+              <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"></path><path d="M12 6v12"></path></svg>
+            </button>
+          </div>
+          <button type="button" class="nv-btn nv-toggle" data-pdf="fit" aria-pressed="true" title="适合宽度（Ctrl 0）">适合宽度</button>
+          <button type="button" class="nv-icon-btn" data-pdf="close" title="关闭（Esc）" aria-label="关闭 PDF">
+            <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
+          </button>
+        </div>
+        <div class="nv-pdf-body" data-pdf="body">
+          <div class="nv-pdf-status" data-pdf="status" hidden>
+            <span class="nv-spinner" data-pdf="spinner" aria-hidden="true"></span>
+            <span data-pdf="status-text"></span>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="nv-state" id="nv-state" role="status">
+      <div class="nv-state-card">
+        <span class="nv-spinner nv-state-spinner" id="nv-state-spinner" aria-hidden="true"></span>
+        <svg class="nv-state-ico" id="nv-state-ico" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path><path d="M12 11.5v4"></path><path d="M12 18.5v.01"></path></svg>
+        <div class="nv-state-title" id="nv-state-title">正在加载笔记…</div>
+        <div class="nv-state-detail" id="nv-state-detail" hidden></div>
+      </div>
+    </div>
+
+    <div class="nv-lightbox" id="nv-lightbox" role="dialog" aria-modal="true" aria-label="图片查看" data-mode="fit" hidden>
+      <div class="nv-lb-bar">
+        <span class="nv-lb-count" id="nv-lb-count"></span>
+        <span class="nv-lb-name" id="nv-lb-name"></span>
+        <div class="nv-seg-group nv-seg-dark" role="radiogroup" aria-label="显示大小">
+          <button type="button" class="nv-seg" role="radio" id="nv-lb-fit" aria-checked="true">适合窗口</button>
+          <button type="button" class="nv-seg" role="radio" id="nv-lb-actual" aria-checked="false">原始大小</button>
+        </div>
+        <button type="button" class="nv-icon-btn nv-lb-close" id="nv-lb-close" title="关闭（Esc）" aria-label="关闭">
+          <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
+        </button>
+      </div>
+      <div class="nv-lb-stage" id="nv-lb-stage" tabindex="0"></div>
+      <button type="button" class="nv-lb-nav nv-lb-prev" id="nv-lb-prev" title="上一张（←）" aria-label="上一张">
+        <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
+      </button>
+      <button type="button" class="nv-lb-nav nv-lb-next" id="nv-lb-next" title="下一张（→）" aria-label="下一张">
+        <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg>
+      </button>
+    </div>
+
+    <div class="nv-code" id="nv-code" role="dialog" aria-modal="true" aria-label="代码查看" hidden>
+      <div class="nv-code-panel">
+        <div class="nv-code-head">
+          <svg class="nv-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7L3.5 12l5 5"></path><path d="M15.5 7l5 5-5 5"></path></svg>
+          <span class="nv-code-name" id="nv-code-name"></span>
+          <span class="nv-code-size" id="nv-code-size"></span>
+          <span class="nv-code-spacer" aria-hidden="true"></span>
+          <button type="button" class="nv-btn" id="nv-code-copy" disabled>复制</button>
+          <button type="button" class="nv-btn nv-toggle" id="nv-code-wrap" aria-pressed="false">自动换行</button>
+          <button type="button" class="nv-btn" id="nv-code-close">关闭（Esc）</button>
+        </div>
+        <div class="nv-code-banner" id="nv-code-banner" hidden>文件较大，仅显示前 2 MB</div>
+        <div class="nv-code-body" id="nv-code-body" tabindex="0">
+          <div class="nv-code-lines" id="nv-code-lines"></div>
+        </div>
+        <div class="nv-code-msg" id="nv-code-msg" hidden></div>
+      </div>
+    </div>
+  </body>
+</html>

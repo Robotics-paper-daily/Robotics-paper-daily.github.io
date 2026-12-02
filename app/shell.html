@@ -167,6 +167,12 @@
       #nav .nav-url { flex: 1; min-width: 0; font-size: 0.74rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 0.4rem; }
       #nav .nav-ext { width: auto; padding: 0 0.7rem; gap: 6px; font-size: 0.74rem; font-weight: 600; color: #6b1f8f; }
       #nav .nav-ext:hover { background: #f1edf7; }
+      /* Extra actions of note and translation tabs (已读 · 笔记 · 存入 Zotero). */
+      #nav button[hidden] { display: none; }
+      #nav .nav-act { width: auto; padding: 0 0.6rem; gap: 6px; font-size: 0.74rem; font-weight: 600; color: #334155; white-space: nowrap; }
+      #nav .nav-act.on { color: #047857; }
+      #nav .nav-act .ico-on, #nav .nav-act.on .ico-off { display: none; }
+      #nav .nav-act.on .ico-on { display: block; }
 
       #view-stack { flex: 1 1 auto; position: relative; overflow: hidden; background: #fff; }
       #view-stack > iframe, #view-stack > webview {
@@ -238,6 +244,7 @@
       .sr-read:hover { background: rgba(5, 150, 105, 0.16); }
       .sr-read.busy { color: #b45309; background: rgba(217, 119, 6, 0.1); border-color: rgba(217, 119, 6, 0.3); cursor: progress; }
       .sr-read.done { color: #fff; background: #059669; border-color: transparent; }
+      .sr-read.note { color: #fff; background: #2563eb; border-color: transparent; }
       .sr-zotero { color: #6b1f8f; background: #f1edf7; }
       .sr-zotero:hover { background: #e7dcf2; }
       .sr-zotero.saved { color: #fff; background: var(--primary); border-color: transparent; }
@@ -294,6 +301,12 @@
       .job-actions button:hover { filter: brightness(0.97); }
       .job-detail { font-size: 0.7rem; color: var(--text-muted); margin-top: 0.3rem; word-break: break-all; }
       .job-tokens { font-size: 0.7rem; color: var(--text-muted); margin-top: 0.3rem; font-variant-numeric: tabular-nums; }
+      .job-kind {
+        display: inline-block; margin-right: 0.35rem; padding: 0 0.32rem; border-radius: 0.25rem;
+        font-size: 0.68rem; font-weight: 700; line-height: 1.45; vertical-align: 1px;
+        color: #6d28d9; background: rgba(124, 58, 237, 0.1);
+      }
+      .job.job-translate.running .job-bar > i { background: linear-gradient(90deg, #7c3aed, #a78bfa); }
 
       /* Modal overlays: "read any paper" + search panel. */
       #read-overlay, #search-overlay {
@@ -383,6 +396,9 @@
           <button id="nav-fwd" type="button" title="前进" aria-label="前进"><svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg></button>
           <button id="nav-reload" type="button" title="刷新" aria-label="刷新"><svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg></button>
           <span class="nav-url" id="nav-url"></span>
+          <button id="nav-read" class="nav-act" type="button" hidden><svg class="tb-ico ico-off" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle></svg><svg class="tb-ico ico-on" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="8 12.5 11 15.5 16.5 9"></polyline></svg><span>标为已读</span></button>
+          <button id="nav-note" class="nav-act" type="button" title="在 PaperReader 中阅读这篇论文的笔记" hidden><svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg><span>笔记</span></button>
+          <button id="nav-zotero" class="nav-act" type="button" hidden><svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg><span>存入 Zotero</span></button>
           <button id="nav-ext" class="nav-ext" type="button" title="在系统浏览器打开"><svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg><span>用浏览器打开</span></button>
         </div>
         <div id="view-stack">
@@ -398,7 +414,8 @@
         <div id="job-list">
           <div id="job-empty">
             点击论文卡片上的「帮我读」开始。<br />会调用设置中选择的本地 AI CLI，用
-            paper-reading 技能精读并在 Obsidian vault 生成笔记。<br /><br />一次深读约几分钟。
+            paper-reading 技能精读并在 Obsidian vault 生成笔记。<br /><br />一次深读约几分钟。<br /><br />
+            「翻译」会下载论文的 LaTeX 源码，用本地大模型接口翻译全文并编译成中文 PDF，与原文并排阅读。
           </div>
         </div>
       </aside>
@@ -439,6 +456,7 @@
     <script src="site/js/search-index.js"></script>
     <script src="calendar.js"></script>
     <script src="zotero-save.js"></script>
+    <script src="zotero-translation-sync.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

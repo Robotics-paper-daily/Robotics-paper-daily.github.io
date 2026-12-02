@@ -1,0 +1,364 @@
+/* PaperReader — side-by-side translation reader. Loaded after
+   vendor/pdfjs/pdf_viewer.css so the overrides below win. */
+
+:root {
+  color-scheme: light; /* pdf_viewer.css opts into light dark; this page is light-only */
+  --tv-accent: #7c3aed;
+  --tv-accent-strong: #6d28d9;
+  --tv-accent-soft: #f5f3ff;
+  --tv-accent-line: #ddd6fe;
+  --tv-text: #1e293b;
+  --tv-text-2: #334155;
+  --tv-muted: #64748b;
+  --tv-faint: #94a3b8;
+  --tv-border: #e2e8f0;
+  --tv-hover: #f1f5f9;
+  --tv-bg: #f8fafc;
+  --tv-canvas: #e9edf2;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; height: 100%; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--tv-text);
+  background: var(--tv-bg);
+}
+
+/* Scoped: pdf.js manages its own [hidden] elements inside the panes. */
+.tv-toolbar [hidden],
+.tv-error[hidden] { display: none !important; }
+
+.tv-ico {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- toolbar ---------- */
+.tv-toolbar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  background: #fff;
+  border-bottom: 1px solid var(--tv-border);
+  user-select: none;
+}
+
+.tv-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tv-text-2);
+  user-select: text;
+}
+
+.tv-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tv-seg-group {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--tv-hover);
+  border: 1px solid var(--tv-border);
+}
+
+.tv-seg {
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tv-seg:hover { color: var(--tv-text); background: #e8edf3; }
+.tv-seg[aria-checked="true"] {
+  background: var(--tv-accent);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(124, 58, 237, 0.35);
+}
+
+.tv-btn,
+.tv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border: 1px solid var(--tv-border);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--tv-text-2);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tv-btn { padding: 0 9px; }
+.tv-icon-btn { width: 28px; padding: 0; }
+.tv-btn:hover:not(:disabled),
+.tv-icon-btn:hover:not(:disabled) { background: var(--tv-hover); color: var(--tv-text); }
+.tv-btn:disabled,
+.tv-icon-btn:disabled { opacity: 0.42; cursor: default; }
+
+.tv-toggle[aria-pressed="true"] {
+  color: var(--tv-accent-strong);
+  background: var(--tv-accent-soft);
+  border-color: var(--tv-accent-line);
+}
+.tv-toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: #ede9fe;
+  color: var(--tv-accent-strong);
+}
+
+.tv-seg:focus-visible,
+.tv-btn:focus-visible,
+.tv-icon-btn:focus-visible {
+  outline: 2px solid var(--tv-accent);
+  outline-offset: 1px;
+}
+
+.tv-zoom { display: inline-flex; align-items: center; gap: 2px; }
+.tv-zoom-value {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--tv-border);
+}
+
+.tv-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--tv-hover);
+  color: var(--tv-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+.tv-note .tv-ico { width: 13px; height: 13px; }
+
+/* ---------- panes ---------- */
+.tv-panes {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  background: var(--tv-canvas);
+}
+.tv-panes[data-swap="1"] { flex-direction: row-reverse; }
+.tv-panes[data-layout="zh"] > #tv-pane-orig,
+.tv-panes[data-layout="orig"] > #tv-pane-zh,
+.tv-panes:not([data-layout="split"]) > .tv-divider { display: none; }
+
+.tv-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-divider {
+  flex: none;
+  width: 1px;
+  background: #cfd6e0;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+  z-index: 1;
+}
+
+.tv-pane-head {
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  background: #fff;
+  border-bottom: 1px solid var(--tv-border);
+  font-size: 12px;
+  user-select: none;
+}
+.tv-pane-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+.tv-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tv-faint);
+}
+#tv-pane-zh .tv-dot { background: var(--tv-accent); }
+.tv-page {
+  color: var(--tv-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tv-pane-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* pdf.js requires an absolutely positioned scroll container. */
+.tv-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overflow-anchor: none; /* sync scroll owns every offset change */
+  scrollbar-gutter: stable; /* a scrollbar appearing must not re-fit the page */
+  outline: none;
+}
+.tv-scroll::-webkit-scrollbar { width: 11px; height: 11px; }
+.tv-scroll::-webkit-scrollbar-track { background: transparent; }
+.tv-scroll::-webkit-scrollbar-thumb {
+  background: #c3cbd6;
+  border-radius: 8px;
+  border: 3px solid var(--tv-canvas);
+}
+.tv-scroll::-webkit-scrollbar-thumb:hover { background: #a3aebd; }
+.tv-scroll::-webkit-scrollbar-corner { background: transparent; }
+
+/* Page chrome: replace pdf.js's 9px transparent borders with a soft shadow.
+   pdf.js still subtracts its 40px padding for page-width, leaving ~20px gutters. */
+.tv-scroll .pdfViewer {
+  --page-border: none;
+  --page-margin: 0 auto 12px;
+  padding: 14px 0 6px;
+}
+.tv-scroll .pdfViewer .page {
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.1),
+    0 6px 16px rgba(15, 23, 42, 0.06);
+}
+
+.tv-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--tv-muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+.tv-pane:not([data-status="loading"]) .tv-status { display: none; }
+
+.tv-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid #cbd5e1;
+  border-top-color: var(--tv-accent);
+  animation: tv-spin 0.8s linear infinite;
+}
+@keyframes tv-spin { to { transform: rotate(360deg); } }
+
+/* ---------- error ---------- */
+.tv-error {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--tv-bg);
+}
+.tv-error-card {
+  max-width: 480px;
+  padding: 26px 28px 24px;
+  border: 1px solid var(--tv-border);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  text-align: center;
+  text-wrap: balance;
+}
+.tv-error-ico {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 10px;
+  display: block;
+  fill: none;
+  stroke: #dc2626;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tv-error-title { font-size: 15px; font-weight: 700; color: var(--tv-text); }
+.tv-error-detail {
+  margin-top: 8px;
+  color: #b91c1c;
+  font-size: 12.5px;
+  word-break: break-word;
+  user-select: text;
+}
+.tv-error-hint { margin-top: 10px; color: var(--tv-muted); font-size: 12.5px; line-height: 1.6; }
+
+html[data-state="error"] .tv-controls,
+html[data-state="error"] .tv-panes { display: none; }
+
+/* ---------- narrow windows (the shell's 280px sidebar leaves ~620px at 900px) ---------- */
+@media (max-width: 760px) {
+  .tv-toolbar { gap: 8px; padding: 0 8px; }
+  .tv-controls { gap: 4px; }
+  #tv-swap .tv-label,
+  #tv-sync .tv-label { display: none; }
+  #tv-swap,
+  #tv-sync { width: 28px; padding: 0; }
+  .tv-sep { margin: 0 1px; }
+}
+@media (max-width: 560px) {
+  #tv-fit .tv-label { display: none; }
+  #tv-fit { width: 28px; padding: 0; }
+  .tv-seg { padding: 0 8px; }
+  .tv-note > span { display: none; }
+}

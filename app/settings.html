@@ -26,6 +26,7 @@
       }
       button.primary { background: var(--primary); color: #fff; border-color: transparent; }
       .hint { font-size: 0.74rem; color: var(--muted); margin-top: 0.3rem; }
+      .hint-lines { white-space: pre-line; line-height: 1.5; margin-top: -0.4rem; margin-bottom: 0.95rem; }
       .status { margin: 0.4rem 0 1rem; padding: 0.6rem 0.75rem; border-radius: 0.5rem; font-size: 0.8rem; }
       .status .line { display: flex; gap: 0.4rem; align-items: center; }
       .ok { color: #047857; }
@@ -34,10 +35,17 @@
       .actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 0.6rem; }
       .two { display: flex; gap: 0.8rem; }
       .two .field { flex: 1; }
+      .two .field.model-field { flex: 2; }
       .provider-block[hidden] { display: none; }
       .zotero-status { margin-top: 0.45rem; line-height: 1.45; }
       .zotero-status .line + .line { margin-top: 0.15rem; }
+      .field label.check-row { display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0; cursor: pointer; }
+      .check-row input[type="checkbox"] { margin: 0; flex: none; }
       .inline-link { color: var(--primary); }
+      h2.section {
+        font-size: 0.95rem; margin: 1.3rem 0 0.25rem; padding-top: 0.9rem; border-top: 1px solid var(--border);
+      }
+      .section-hint { margin: 0 0 0.85rem; line-height: 1.5; }
     </style>
   </head>
   <body>
@@ -66,11 +74,12 @@
     </div>
 
     <div class="field provider-block" data-provider="codex">
-      <label>codex 可执行文件（留空自动定位）</label>
+      <label>codex 可执行文件（留空＝自动使用本机最新版本）</label>
       <div class="row">
-        <input type="text" id="codexPath" placeholder="自动定位 PATH 上的 codex" />
+        <input type="text" id="codexPath" placeholder="自动在 PATH、npm 全局、Codex 桌面端等位置中选最新的" />
         <button id="pickCodex" type="button">选择…</button>
       </div>
+      <div id="codexPathHint" class="hint hint-lines" aria-live="polite"></div>
       <div class="hint">请按 <a id="openCodexGuide" class="inline-link" href="https://developers.openai.com/codex/cli/" rel="noreferrer">Codex CLI 官方指南</a>安装，并先在终端用 ChatGPT 或 Codex CLI 支持的 API 认证完成登录；不要把该凭据粘贴到 PaperReader。</div>
     </div>
 
@@ -141,6 +150,14 @@
       <div id="zoteroSetupStatus" class="zotero-status hint" aria-live="polite"></div>
     </div>
 
+    <div class="field">
+      <label class="check-row" for="zoteroAttachTranslation">
+        <input type="checkbox" id="zoteroAttachTranslation" />
+        <span>自动把中文译文存入同一个 Zotero 条目</span>
+      </label>
+      <div class="hint">翻译完成或加入 Zotero 时，把本地中文译文 PDF 复制到 Zotero 链接附件目录，作为同一条目下的第二个附件（原文仍是默认打开的 PDF）。旧版译文文件不会被删除。</div>
+    </div>
+
     <div class="two provider-block" data-provider="claude" hidden>
       <div class="field">
         <label>Claude 模型</label>
@@ -157,22 +174,21 @@
       </div>
     </div>
 
-    <div class="two provider-block" data-provider="codex">
-      <div class="field">
-        <label>Codex 模型（留空使用隔离任务默认）</label>
-        <input type="text" id="codexModel" placeholder="不会读取个人 config.toml" />
+    <div class="provider-block" data-provider="codex">
+      <div class="two">
+        <div class="field model-field">
+          <label for="codexModel">Codex 模型</label>
+          <div class="row">
+            <select id="codexModel"></select>
+            <button id="refreshCodexModels" type="button" title="重新读取当前上游提供的模型列表">刷新</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="codexReasoningEffort">推理强度</label>
+          <select id="codexReasoningEffort"></select>
+        </div>
       </div>
-      <div class="field">
-        <label>Codex 推理强度</label>
-        <select id="codexReasoningEffort">
-          <option value="">隔离任务默认（不读取个人配置）</option>
-          <option value="minimal">minimal</option>
-          <option value="low">low</option>
-          <option value="medium">medium</option>
-          <option value="high">high</option>
-          <option value="xhigh">xhigh</option>
-        </select>
-      </div>
+      <div id="codexModelHint" class="hint hint-lines" aria-live="polite"></div>
     </div>
 
     <div class="provider-block" data-provider="trae">
@@ -211,7 +227,59 @@
       <input type="number" id="concurrency" min="1" max="16" />
     </div>
 
+    <h2 class="section">全文翻译（本地大模型）</h2>
+    <div class="hint section-hint">
+      点击日报中的「翻译」：下载论文的 arXiv LaTeX 源码，用下面的 OpenAI 兼容接口逐段翻译（公式、引用、标签不交给模型），再用 XeLaTeX 编译成中文 PDF，并与原文并排阅读。译文只保存在本机；使用远程接口时，论文正文会发送到该服务。
+    </div>
+    <div class="field">
+      <label for="translateBaseUrl">API 地址（OpenAI 兼容；留空＝自动检测本机网关）</label>
+      <div class="row">
+        <input type="text" id="translateBaseUrl" placeholder="自动检测 magpie 127.0.0.1:3425 / Ollama 11434 / LM Studio 1234 …" spellcheck="false" />
+        <button id="refreshTranslateModels" type="button" title="检测接口并刷新模型列表">检测</button>
+      </div>
+      <div id="translateEndpointHint" class="hint hint-lines" aria-live="polite"></div>
+    </div>
+    <div class="two">
+      <div class="field model-field">
+        <label for="translateModel">翻译模型</label>
+        <select id="translateModel"></select>
+      </div>
+      <div class="field">
+        <label for="translateEffort">推理强度</label>
+        <select id="translateEffort">
+          <option value="">接口默认</option>
+          <option value="minimal">minimal</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+      </div>
+    </div>
+    <div class="two">
+      <div class="field">
+        <label for="translateConcurrency">每篇并发请求数</label>
+        <input type="number" id="translateConcurrency" min="1" max="16" />
+      </div>
+      <div class="field model-field">
+        <label for="translateApiKey">API Key（可选）</label>
+        <div class="row">
+          <input type="password" id="translateApiKey" placeholder="本地网关无需填写" autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+          <button id="saveTranslateKey" type="button">保存</button>
+          <button id="clearTranslateKey" type="button">清除</button>
+        </div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="translateTexDir">TeX 的 bin 目录（留空＝自动查找 xelatex）</label>
+      <div class="row">
+        <input type="text" id="translateTexDir" placeholder="自动：PATH / TeX Live / MiKTeX" spellcheck="false" />
+        <button id="pickTexDir" type="button">选择…</button>
+      </div>
+      <div id="translateStatus" class="zotero-status hint" aria-live="polite"></div>
+    </div>
+
     <div class="actions">
+      <button id="openDiagnostics" type="button" title="失败和自动重试的记录（不含密钥），排查「不稳定」时附上">诊断日志</button>
       <button id="recheck" type="button">重新检测</button>
       <button id="save" class="primary" type="button">保存全部设置</button>
     </div>
@@ -295,6 +363,155 @@
         $("skillHint").textContent = "选择专门存放论文笔记的 Obsidian 笔记库。";
       }
 
+      // Codex picker: the models the current upstream offers Codex (grouped by
+      // provider, so same-named models of different providers stay apart),
+      // what "自动" resolves to, and the user's choice, which is kept even when
+      // the list does not include it.
+      const CODEX_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+      let codexModels = [];
+      let codexModelsLoaded = false;
+      let codexAuto = null;
+      let codexEffortAuto = "";
+      let desiredCodexModel = "";
+      let desiredCodexEffort = "";
+      let codexHintSeq = 0;
+
+      function codexEntry(slug) {
+        return codexModels.find((m) => m.slug === slug) || null;
+      }
+
+      function codexModelText(slug) {
+        const entry = codexEntry(slug);
+        return entry ? entry.label : slug;
+      }
+
+      function appendOption(parent, value, text, title) {
+        const o = document.createElement("option");
+        o.value = value;
+        o.textContent = text;
+        if (title) o.title = title;
+        parent.appendChild(o);
+      }
+
+      function renderCodexModelOptions() {
+        const sel = $("codexModel");
+        sel.replaceChildren();
+        appendOption(
+          sel,
+          "",
+          codexAuto && codexAuto.model
+            ? `自动：${codexModelText(codexAuto.model)}${codexAuto.reasoningEffort ? " @ " + codexAuto.reasoningEffort : ""}`
+            : "自动（Codex 默认模型）"
+        );
+        if (desiredCodexModel && !codexEntry(desiredCodexModel)) {
+          appendOption(
+            sel,
+            desiredCodexModel,
+            codexModelsLoaded ? `${desiredCodexModel}（当前配置，不在模型列表中）` : desiredCodexModel
+          );
+        }
+        const groups = new Map();
+        for (const m of codexModels) {
+          if (!groups.has(m.group)) groups.set(m.group, []);
+          groups.get(m.group).push(m);
+        }
+        for (const [group, models] of groups) {
+          const parent = group ? document.createElement("optgroup") : sel;
+          if (group) parent.label = group;
+          for (const m of models) appendOption(parent, m.slug, m.label, m.slug);
+          if (group) sel.appendChild(parent);
+        }
+        sel.value = desiredCodexModel;
+      }
+
+      function codexEffortEntry() {
+        return codexEntry(desiredCodexModel || (codexAuto && codexAuto.model) || "");
+      }
+
+      function renderCodexEffortOptions() {
+        const sel = $("codexReasoningEffort");
+        const entry = codexEffortEntry();
+        // Levels of a model missing from the list are unknown: offer them all
+        // and let Codex validate the choice.
+        const efforts = entry ? entry.efforts : CODEX_EFFORTS;
+        sel.replaceChildren();
+        appendOption(
+          sel,
+          "",
+          codexEffortAuto ? `自动（${codexEffortAuto}）` : entry && !efforts.length ? "自动（由上游决定）" : "自动"
+        );
+        if (desiredCodexEffort && !efforts.includes(desiredCodexEffort)) {
+          appendOption(sel, desiredCodexEffort, `${desiredCodexEffort}（该模型不支持，将改用最接近的档位）`);
+        }
+        for (const effort of efforts) appendOption(sel, effort, effort);
+        sel.value = desiredCodexEffort;
+      }
+
+      function codexModelHintLines(m) {
+        const out = [];
+        const catalog = m.catalog || {};
+        const upstream = (m.upstream && m.upstream.name) || "当前上游";
+        out.push(`当前上游：${upstream}，与本机 Codex 的配置一致`);
+        if (catalog.reachable === false) {
+          out.push(`无法从 ${upstream} 读取模型列表，暂用 Codex 缓存的列表；若它没有运行，精读任务也会失败`);
+        }
+        out.push(
+          m.model
+            ? `精读将使用：${codexModelText(m.model)}${m.reasoningEffort ? " @ " + m.reasoningEffort : ""}`
+            : "精读将使用：Codex 默认模型"
+        );
+        if (catalog.source === "gateway" || catalog.source === "relay") {
+          const groups = [...new Set(codexModels.map((x) => x.group).filter(Boolean))];
+          const counts = groups.map((g) => `${g} ${codexModels.filter((x) => x.group === g).length}`);
+          out.push(
+            `模型列表：${catalog.source === "gateway" ? upstream + "为 Codex 提供" : "中转提供"}的 ${codexModels.length} 个模型` +
+              (counts.length > 1 ? `（${counts.join(" · ")}）` : "")
+          );
+        } else if (catalog.source === "codex-cache") {
+          const when = catalog.fetchedAt ? new Date(catalog.fetchedAt) : null;
+          const stamp = when && !Number.isNaN(when.getTime())
+            ? `，${when.getMonth() + 1}月${when.getDate()}日 ${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")} 由 Codex ${catalog.clientVersion || "?"} 刷新`
+            : "";
+          out.push(`模型列表：来自 Codex 登录账号，共 ${codexModels.length} 个模型${stamp}`);
+        } else {
+          out.push("模型列表：未读到，设置将按原样交给 Codex");
+        }
+        if (m.note) out.push(m.note);
+        return out;
+      }
+
+      async function refreshCodexModelHint({ refresh = false } = {}) {
+        const modelHint = $("codexModelHint");
+        if (typeof bridge.codexModelChoice !== "function") {
+          modelHint.textContent = "";
+          return;
+        }
+        const seq = ++codexHintSeq;
+        modelHint.textContent = "正在读取当前上游的模型列表…";
+        let m;
+        try {
+          m = await bridge.codexModelChoice({
+            codexModel: desiredCodexModel,
+            codexReasoningEffort: desiredCodexEffort,
+            refresh,
+          });
+        } catch (error) {
+          m = { ok: false, reason: error.message || String(error) };
+        }
+        if (seq !== codexHintSeq) return;
+        if (!m || !m.ok) {
+          modelHint.textContent = `无法确定模型：${(m && m.reason) || "未知错误"}`;
+          return;
+        }
+        codexModels = Array.isArray(m.models) ? m.models : [];
+        codexModelsLoaded = true;
+        codexAuto = m.auto || null;
+        codexEffortAuto = m.effortAuto || "";
+        renderCodexModelOptions();
+        renderCodexEffortOptions();
+        modelHint.textContent = codexModelHintLines(m).join("\n");
+      }
+
       async function loadSettings() {
         const s = await bridge.getSettings();
         $("provider").value = s.provider || "codex";
@@ -305,14 +522,23 @@
         $("pythonPath").value = s.pythonPath || "";
         $("liveBase").value = s.liveBase != null ? s.liveBase : "";
         $("zoteroLinkedAttachmentRoot").value = s.zoteroLinkedAttachmentRoot || "";
+        $("zoteroAttachTranslation").checked = s.zoteroAttachTranslation !== false;
         $("model").value = s.model != null ? s.model : "sonnet";
-        $("codexModel").value = s.codexModel || "";
-        $("codexReasoningEffort").value = s.codexReasoningEffort || "";
+        desiredCodexModel = s.codexModel || "";
+        desiredCodexEffort = s.codexReasoningEffort || "";
+        renderCodexModelOptions();
+        renderCodexEffortOptions();
         desiredTraeModel = s.traeModel || DEFAULT_TRAE_MODEL;
         $("traeBackendVariant").value = s.traeBackendVariant != null ? s.traeBackendVariant : "max";
         $("traeReasoningEffort").value = s.traeReasoningEffort || "ultra";
         $("concurrency").value = s.concurrency || 2;
         $("maxBudgetUsd").value = s.maxBudgetUsd || 0;
+        $("translateBaseUrl").value = s.translateBaseUrl || "";
+        desiredTranslateModel = s.translateModel || "";
+        renderTranslateModelOptions();
+        $("translateEffort").value = s.translateEffort || "";
+        $("translateConcurrency").value = s.translateConcurrency || 6;
+        $("translateTexDir").value = s.translateTexDir || "";
         updateProviderUi();
         renderModelOptions(FALLBACK_TRAE_MODELS);
         if ($("provider").value === "trae") await populateModels();
@@ -328,15 +554,150 @@
           pythonPath: $("pythonPath").value.trim(),
           liveBase: $("liveBase").value.trim(),
           zoteroLinkedAttachmentRoot: $("zoteroLinkedAttachmentRoot").value.trim(),
+          zoteroAttachTranslation: $("zoteroAttachTranslation").checked,
           model: $("model").value,
-          codexModel: $("codexModel").value.trim(),
-          codexReasoningEffort: $("codexReasoningEffort").value,
+          codexModel: desiredCodexModel,
+          codexReasoningEffort: desiredCodexEffort,
           traeModel: $("traeModel").value.trim() || DEFAULT_TRAE_MODEL,
           traeBackendVariant: $("traeBackendVariant").value,
           traeReasoningEffort: $("traeReasoningEffort").value,
           concurrency: parseInt($("concurrency").value, 10) || 2,
           maxBudgetUsd: parseFloat($("maxBudgetUsd").value) || 0,
+          translateBaseUrl: $("translateBaseUrl").value.trim(),
+          translateModel: desiredTranslateModel,
+          translateEffort: $("translateEffort").value,
+          translateConcurrency: parseInt($("translateConcurrency").value, 10) || 6,
+          translateTexDir: $("translateTexDir").value.trim(),
         };
+      }
+
+      // ---- 全文翻译 (local full-text translation) ----
+      let translateModelList = [];
+      let desiredTranslateModel = "";
+
+      function renderTranslateModelOptions() {
+        const select = $("translateModel");
+        select.replaceChildren();
+        const auto = document.createElement("option");
+        auto.value = "";
+        auto.textContent = "自动（优先快速模型，如 Claude Haiku）";
+        select.appendChild(auto);
+        const groups = new Map();
+        for (const model of translateModelList) {
+          const group = model.ownedBy || "";
+          if (!groups.has(group)) groups.set(group, []);
+          groups.get(group).push(model);
+        }
+        for (const [group, models] of groups) {
+          const parent = group ? document.createElement("optgroup") : select;
+          if (group) parent.label = group;
+          for (const model of models) {
+            const option = document.createElement("option");
+            option.value = model.id;
+            option.textContent = model.label && model.label !== model.id ? `${model.label}  —  ${model.id}` : model.id;
+            parent.appendChild(option);
+          }
+          if (parent !== select) select.appendChild(parent);
+        }
+        if (desiredTranslateModel && !translateModelList.some((model) => model.id === desiredTranslateModel)) {
+          const option = document.createElement("option");
+          option.value = desiredTranslateModel;
+          option.textContent = `${desiredTranslateModel}（当前配置，不在模型列表中）`;
+          select.appendChild(option);
+        }
+        select.value = desiredTranslateModel;
+      }
+
+      async function refreshTranslateModels({ refresh = false } = {}) {
+        const hint = $("translateEndpointHint");
+        if (typeof bridge.translateModels !== "function") {
+          hint.textContent = "当前版本不支持本地全文翻译";
+          return;
+        }
+        hint.textContent = "正在检测接口…";
+        try {
+          const r = await bridge.translateModels({ baseUrl: $("translateBaseUrl").value.trim(), refresh });
+          if (r && r.ok) {
+            translateModelList = Array.isArray(r.models) ? r.models : [];
+            renderTranslateModelOptions();
+            const lines = [
+              `✓ ${r.auto ? "自动检测到" : "已连接"}：${r.baseUrl}（${translateModelList.length} 个模型）`,
+            ];
+            if (!r.loopback) lines.push("注意：这是远程接口，翻译时论文正文会发送到该服务。");
+            hint.textContent = lines.join("\n");
+          } else {
+            translateModelList = [];
+            renderTranslateModelOptions();
+            hint.textContent = `✗ ${(r && r.reason) || "接口不可用"}`;
+          }
+        } catch (error) {
+          hint.textContent = `✗ ${error.message || String(error)}`;
+        }
+      }
+
+      function isLoopbackUrl(value) {
+        try {
+          const host = new URL(value).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+          return host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+        } catch {
+          return false;
+        }
+      }
+
+      async function refreshTranslateStatus() {
+        const box = $("translateStatus");
+        if (typeof bridge.translateProbe !== "function") return;
+        try {
+          const r = await bridge.translateProbe({ texDir: $("translateTexDir").value.trim() });
+          const lines = [];
+          const tex = r && r.tex;
+          if (tex && tex.ok) {
+            if (tex.configuredIgnored) {
+              lines.push({ ok: false, text: `设置的 TeX 目录中没有 xelatex，已改用自动检测到的：${tex.binDir}` });
+            } else {
+              lines.push({ ok: true, text: `XeLaTeX：${tex.binDir}${tex.version ? "  (" + tex.version + ")" : ""}` });
+            }
+            lines.push({
+              ok: tex.ctex !== "missing",
+              text: `ctex 中文宏包：${tex.ctex === "ok" ? "已安装" : tex.ctex === "missing" ? "缺失（TeX Live: tlmgr install ctex）" : "未能确认"}`,
+            });
+            lines.push({ ok: !!tex.bibtex, text: `BibTeX：${tex.bibtex ? "可用" : "未找到（参考文献可能缺失）"}` });
+          } else {
+            lines.push({ ok: false, text: `XeLaTeX：${(tex && tex.reason) || "未检测到"}` });
+          }
+          const key = r && r.key;
+          if (key && key.configured) {
+            lines.push({
+              ok: key.usable !== false,
+              text: key.usable !== false
+                ? "API Key：已加密保存在本机（只发送给上面填写的 API 地址；自动检测的本机网关不会收到）"
+                : "API Key：已保存但当前无法解密，请清除后重新保存",
+            });
+            $("clearTranslateKey").disabled = false;
+          } else {
+            const baseUrl = $("translateBaseUrl").value.trim();
+            const remote = !!baseUrl && !isLoopbackUrl(baseUrl);
+            lines.push({
+              ok: !remote,
+              text: remote ? "API Key：未设置（远程接口通常需要 Key；接口不需要的话可忽略）" : "API Key：未设置（本地网关无需）",
+            });
+            $("clearTranslateKey").disabled = true;
+          }
+          setStatusLines(box, lines);
+        } catch (error) {
+          setStatusLines(box, [{ ok: false, text: error.message || String(error) }]);
+        }
+      }
+
+      async function persistPendingTranslateKey() {
+        const input = $("translateApiKey");
+        const apiKey = input.value.trim();
+        if (!apiKey || typeof bridge.translateSaveKey !== "function") return;
+        const result = await bridge.translateSaveKey(apiKey);
+        input.value = "";
+        if (!result || result.ok !== true) {
+          throw new Error(credentialErrorText(new Error((result && result.reason) || "API Key 保存失败"), apiKey, "API Key 保存失败"));
+        }
       }
 
       function setStatusLines(container, lines) {
@@ -519,12 +880,66 @@
             }`,
           },
         ]);
-        await refreshZoteroStatus();
+        await Promise.all([
+          refreshZoteroStatus(),
+          refreshCodexHints(p),
+          refreshTranslateStatus(),
+          refreshTranslateModels(),
+        ]);
+      }
+
+      const CODEX_SOURCE_NAMES = {
+        "codex-app": "Codex 桌面端",
+        npm: "npm 全局",
+        path: "PATH",
+        standalone: "独立安装",
+        "local-bin": "~/.local/bin",
+        homebrew: "Homebrew",
+      };
+
+      // Which Codex binary and which model/effort a reading job would use now:
+      // the newest install wins when the path is left empty, and the model is
+      // checked against the catalog of the upstream Codex is configured for.
+      async function refreshCodexHints(p) {
+        const pathHint = $("codexPathHint");
+        const modelHint = $("codexModelHint");
+        const codex = p && p.codex;
+        if (!pathHint || !modelHint) return;
+        if (!codex || p.provider !== "codex") {
+          pathHint.textContent = "";
+          modelHint.textContent = "";
+          return;
+        }
+        const sourceName = (source) => CODEX_SOURCE_NAMES[source] || source || "";
+        const lines = [];
+        if (codex.selection === "auto") {
+          lines.push(
+            `留空：自动使用本机最新的 Codex${codex.version ? "（" + codex.version + (codex.source ? "，" + sourceName(codex.source) : "") + "）" : ""}`
+          );
+        } else if (codex.newer) {
+          lines.push(
+            `当前指定 ${codex.version || "未知版本"}；本机还有更新的 ${codex.newer.version}（${sourceName(codex.newer.source)}），清空此项即自动使用最新`
+          );
+        } else if (codex.version) {
+          lines.push(`当前指定 ${codex.version}${codex.source ? "（" + sourceName(codex.source) + "）" : ""}`);
+        }
+        if (Array.isArray(codex.installs) && codex.installs.length > 1) {
+          lines.push(
+            `本机共发现 ${codex.installs.length} 个 Codex：` +
+              codex.installs.map((i) => `${i.version || "?"}（${sourceName(i.source)}）`).join("，")
+          );
+        }
+        pathHint.textContent = lines.join("\n");
+        await refreshCodexModelHint();
       }
 
       $("pickVault").addEventListener("click", async () => {
         const p = await bridge.pickVault();
         if (p) $("vaultPath").value = p;
+      });
+      $("openDiagnostics").addEventListener("click", async () => {
+        const r = typeof bridge.openDiagnosticsFolder === "function" ? await bridge.openDiagnosticsFolder() : null;
+        if (!r || !r.ok) $("saveError").textContent = "无法打开诊断日志文件夹";
       });
       $("pickCodex").addEventListener("click", async () => {
         const p = await bridge.pickCodex();
@@ -592,15 +1007,69 @@
       $("provider").addEventListener("change", () => {
         updateProviderUi();
         if ($("provider").value === "trae") populateModels();
+        else if ($("provider").value === "codex") refreshCodexModelHint();
       });
       $("traeModel").addEventListener("change", () => {
         desiredTraeModel = $("traeModel").value;
       });
+      $("codexModel").addEventListener("change", () => {
+        desiredCodexModel = $("codexModel").value;
+        // A level the newly chosen model lacks goes back to auto.
+        const entry = codexEffortEntry();
+        if (entry && desiredCodexEffort && !entry.efforts.includes(desiredCodexEffort)) desiredCodexEffort = "";
+        renderCodexEffortOptions();
+        refreshCodexModelHint();
+      });
+      $("codexReasoningEffort").addEventListener("change", () => {
+        desiredCodexEffort = $("codexReasoningEffort").value;
+        refreshCodexModelHint();
+      });
+      $("refreshCodexModels").addEventListener("click", () => refreshCodexModelHint({ refresh: true }));
       $("refreshModels").addEventListener("click", () => {
         desiredTraeModel = $("traeModel").value || desiredTraeModel;
         populateModels();
       });
       $("recheck").addEventListener("click", refreshStatus);
+      $("translateModel").addEventListener("change", () => {
+        desiredTranslateModel = $("translateModel").value;
+      });
+      $("refreshTranslateModels").addEventListener("click", () => refreshTranslateModels({ refresh: true }));
+      $("translateBaseUrl").addEventListener("change", () => {
+        refreshTranslateModels({ refresh: true });
+        refreshTranslateStatus();
+      });
+      $("pickTexDir").addEventListener("click", async () => {
+        const p = await bridge.pickTexDir();
+        if (p) {
+          $("translateTexDir").value = p;
+          await refreshTranslateStatus();
+        }
+      });
+      $("translateTexDir").addEventListener("change", refreshTranslateStatus);
+      $("saveTranslateKey").addEventListener("click", async () => {
+        const button = $("saveTranslateKey");
+        button.disabled = true;
+        try {
+          if (!$("translateApiKey").value.trim()) throw new Error("请先粘贴 API Key");
+          await persistPendingTranslateKey();
+          await refreshTranslateStatus();
+          await refreshTranslateModels({ refresh: true });
+        } catch (error) {
+          setStatusLines($("translateStatus"), [{ ok: false, text: error.message || "API Key 保存失败" }]);
+        } finally {
+          button.disabled = false;
+        }
+      });
+      $("clearTranslateKey").addEventListener("click", async () => {
+        if (typeof bridge.translateClearKey !== "function") return;
+        const result = await bridge.translateClearKey();
+        if (!result || result.ok !== true) {
+          setStatusLines($("translateStatus"), [{ ok: false, text: (result && result.reason) || "清除失败" }]);
+          return;
+        }
+        await refreshTranslateStatus();
+        await refreshTranslateModels({ refresh: true });
+      });
       $("save").addEventListener("click", async () => {
         const button = $("save");
         button.disabled = true;
@@ -610,6 +1079,7 @@
           // pasted one and chose the page-level save button, route it through
           // the same verified safeStorage path before saving ordinary fields.
           await verifyAndPersistPendingZoteroKey();
+          await persistPendingTranslateKey();
           await bridge.setSettings(formSettings());
           await refreshStatus();
         } catch (e) {

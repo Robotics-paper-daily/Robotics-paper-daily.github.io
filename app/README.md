@@ -1,18 +1,18 @@
-# PaperReader v0.3.1
+# PaperReader v0.4.0
 
 [中文版本](README_ZH.md) · [Windows roadmap](../docs/WINDOWS_ROADMAP.md) · [Security](../SECURITY.md)
 
-PaperReader is the desktop companion to Robotics Daily Papers. Browse daily reports, save papers to Zotero, and use a local AI CLI to create reading notes in Obsidian. The public website provides read-only reports; Zotero and note-writing controls are available in the desktop app.
+PaperReader is the desktop companion to Robotics Daily Papers. Browse daily reports, save papers and translated PDFs to Zotero, translate arXiv LaTeX papers locally, and create or read Obsidian notes inside the app. The public website provides read-only reports; Zotero, local translation, and note-writing controls are available in the desktop app.
 
-v0.3.1 is available on [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1):
+v0.4.0 is available on [GitHub Releases](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0):
 
 | Platform | Installer |
 |---|---|
-| macOS 12+, Apple Silicon (M1 and newer) | `PaperReader-0.3.1-arm64.dmg` |
-| macOS 12+, Intel | `PaperReader-0.3.1-x64.dmg` |
-| Windows 10 and Windows 11, `x64` | `PaperReader-0.3.1-x64-Setup.exe` |
+| macOS 12+, Apple Silicon (M1 and newer) | `PaperReader-0.4.0-arm64.dmg` |
+| macOS 12+, Intel | `PaperReader-0.4.0-x64.dmg` |
+| Windows 10 and Windows 11, `x64` | `PaperReader-0.4.0-x64-Setup.exe` |
 
-The release also includes `SHA256SUMS.txt`. Windows `arm64` and Linux installers are not available.
+The release also includes `SHA256SUMS.txt`. Functional changes in v0.4.0 were tested locally on Windows 10/11 `x64`; the macOS DMGs pass CI tests and binary/DMG audits without separate physical-Mac workflow testing in this cycle. Windows `arm64` and Linux installers are not available.
 
 ## Download and install
 
@@ -25,9 +25,9 @@ In Terminal, open your Downloads directory and run the command matching your Mac
 ```bash
 cd ~/Downloads
 # Apple Silicon
-grep 'PaperReader-0.3.1-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-arm64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 # Intel
-grep 'PaperReader-0.3.1-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'PaperReader-0.4.0-x64.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 After the check reports `OK`, open the DMG and drag PaperReader to Applications. If macOS blocks the first launch because the developer is unidentified or the app is not notarized, follow the per-app approval steps in [Troubleshooting](#troubleshooting).
@@ -38,7 +38,7 @@ In PowerShell, open your Downloads directory and calculate the installer hash:
 
 ```powershell
 Set-Location "$env:USERPROFILE\Downloads"
-Get-FileHash .\PaperReader-0.3.1-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\PaperReader-0.4.0-x64-Setup.exe -Algorithm SHA256
 ```
 
 Compare the hash with the matching line in `SHA256SUMS.txt`. Once they match, run the Setup installer and choose an installation directory. It installs for the current user. If Microsoft Defender SmartScreen warns and you trust the downloaded file, choose **More info** → **Run anyway**. These options may be unavailable on a managed device.
@@ -60,6 +60,11 @@ For **帮我读** (Read with AI), prepare:
 - Python 3 with PyMuPDF (`fitz`) for PDF extraction.
 
 The app uses the login session managed by the selected CLI. It does not collect or save AI-service credentials. Available models, usage limits, and charges follow that account.
+
+For **翻译** (local full-text translation), prepare:
+
+- A TeX distribution with XeLaTeX and the `ctex` package: [TeX Live](https://tug.org/texlive/) (full scheme, or `tlmgr install ctex`) or [MiKTeX](https://miktex.org/). PaperReader finds `xelatex` on `PATH` and in the standard TeX Live/MiKTeX locations; you can also choose its `bin` folder in Settings.
+- An OpenAI-compatible chat API. A local gateway such as magpie (`127.0.0.1:3425`), Ollama (`11434`) or LM Studio (`1234`) is detected automatically; any other endpoint (with an optional API key) can be entered in Settings.
 
 ### Python on macOS
 
@@ -130,29 +135,50 @@ If a save fails after the PDF is written to the OneDrive folder, leave that file
 
 PaperReader also checks the personal library for existing arXiv papers. Existing items are shown as **In Zotero**, **已在库中**, or **已在 Zotero** (Already in Zotero), depending on the view, without creating another copy. Repair and removal are available only for items with the `paperreader-managed-v1` tag that still belong to the `Daily Paper` collection tree. Legacy or manually created items without that tag remain read-only in PaperReader, even when they are inside that tree.
 
-Removing an eligible item deletes its Zotero record and linked-attachment record. It leaves the PDF in OneDrive.
+Removing an eligible item deletes its Zotero record and linked-attachment records. It leaves the PDFs in OneDrive.
+
+PaperReader can also keep a paper's Chinese translation in the same Zotero item. When a local translation finishes for a paper that is already in Zotero, or when you add a paper that already has one, PaperReader copies the Chinese PDF into the same OneDrive folder as `<arXiv id>.zh.pdf` (for example `2611.10967v1.zh.pdf`) and adds it to the item as a second linked attachment named **中文译文（PaperReader · v1）**, with the number of untranslated paragraphs when there are any. **存入 Zotero** in the sidebar or in a translation tab's toolbar does the same on demand. A newer translation, for example after **补译**, replaces the older copy in Zotero; an older copy that has annotations or notes is kept as well. Translation copies use the same fixed 4-slot FIFO queue and OneDrive checks as original PDFs, and PaperReader never deletes a file from OneDrive. Only items with the `paperreader-managed-v1` tag receive translations. To stop the automatic copies, clear **自动把中文译文存入同一个 Zotero 条目** in Settings; **存入 Zotero** still works.
+
+Many saves at once are expected. PaperReader keeps at most three Zotero requests in flight, pauses when Zotero asks it to slow down (`Backoff` or `Retry-After`), and retries reads and failed requests a few times before it reports an error. After its own saves it fetches only what changed in the library instead of reading the whole library again. A PDF download that stalls for a minute is retried up to three times; a slow but steady download is not cut off. If storing a translation copy fails, PaperReader tries again after 30 seconds, 2 minutes and 8 minutes; meanwhile the button reads **重试存入 Zotero** and a click retries at once. A little after startup, PaperReader also checks the last two weeks' translations and adds any copy that is missing from its paper's Zotero item.
 
 ## Reading papers and opening notes
 
 Choose **帮我读** on a paper card to start an AI reading task. Progress appears in the app. The resulting folder, `<vault>/<date>/<title>/`, normally contains a Markdown note, the original PDF, and extracted figures. When the paper provides an open-source implementation, the task also downloads relevant source files.
 
-If a matching note already exists, the card shows **笔记** (Note) and opens it. To mark the paper as read, check the final `- [ ] ✅ 已读` checkbox in Obsidian so it becomes `- [x]`. Only this checkbox changes the card to **✓ 已读**; generating or opening the note does not mark it read.
+When the task finishes, the card shows **读笔记** (Read note); a paper that already has a note shows **笔记** (Note). Both open the note in a reader tab inside PaperReader, as do **阅读笔记** in the sidebar, **笔记** in the search panel, and **笔记** in the toolbar of a translation tab. To open the note in Obsidian instead, hold Ctrl (⌘ on macOS) or Shift while clicking the card button, or choose **在 Obsidian 中打开** in the reader tab. Obsidian remains where notes are stored, synced and edited; the reader only displays them.
+
+The reader shows the note with its figures, formulas, Mermaid flowcharts, callouts and tables, together with a table of contents and a find bar (Ctrl/⌘+F). Links to other notes open in the same tab; use back and forward to return. **原文 PDF** and **中文译文** open the paper's PDF from the note folder, or its local Chinese translation, in a side pane next to the note. Obsidian features that the reader does not support, such as raw HTML, embedded notes (`![[note]]`) and Dataview queries, are shown as plain text with a hint to open the note in Obsidian. The reader remembers your reading position, text size and pane width.
+
+To mark a paper as read, choose **标为已读** in the reader tab or on the card, or check the final `- [ ] ✅ 已读` checkbox in Obsidian so it becomes `- [x]`. PaperReader changes only that checkbox in the file. If the note is being changed at the same moment, for example by Obsidian or a sync, PaperReader stops and asks you to try again instead of overwriting it. Only this checkbox changes the card to **✓ 已读**; generating or opening the note does not mark it read.
 
 Temporary extraction files are stored outside the vault in PaperReader's `paper-cache/` directory and cleaned after the task. Completed notes, PDFs, figures, and downloaded source files stay in the vault and sync with it.
 
+When a reading task fails because the network or the model service briefly stops answering (a dropped connection, a 5xx answer, or a gateway's bare **400 Bad Request**), PaperReader queues it again after 45 seconds, then 3 and 8 minutes, and the sidebar shows the countdown. A bare 400 is retried at most twice. Several such failures close together pause the whole reading queue for a minute. A 429 still cools the queue down and lowers its parallelism, and a used-up account quota still ends the task.
+
+## Translating papers
+
+Choose **翻译** on a paper card to translate the whole paper into Chinese on this computer. The task downloads the paper's LaTeX source from arXiv, splits it into paragraphs, captions, headings and the title, and sends only that prose to the configured model API. Formulas, citations, references, labels, URLs, tables and code never reach the model: they are replaced by numbered tags and restored exactly afterwards. A translated paragraph whose tags do not come back intact keeps its English text. The translated source is then compiled with XeLaTeX and `ctex`, so the Chinese PDF keeps the paper's own layout, equations, figures and bibliography. When XeLaTeX reports an error caused by a translated paragraph, that paragraph is reverted to English and the PDF is rebuilt.
+
+Progress appears in the sidebar with a **译** tag, and a task can be cancelled there. When it finishes, the card shows **译文**; it opens a reader tab with the Chinese PDF, next to arXiv's original when the window is wide enough (translation on the left). The reader can show 译文, 原文 or 对照 and remembers whether you last chose 译文 or 对照; it can also swap the two sides and keep them scrolling together. **用系统阅读器打开** opens the Chinese PDF in your default PDF app. In the sidebar, **文件夹** shows the saved files and **删除** removes a translation.
+
+If the model keeps failing on some paragraphs, the paper still finishes with those paragraphs in English, and the card says how many (for example **译文（3 段未译）**). **补译**, next to the card button or in the sidebar, translates only those paragraphs again; the rest come from the cache. Papers that cannot be translated show the reason on the card (**无源码** for PDF-only papers, **无法编译·重试** when the original LaTeX does not compile with your TeX). When the model API stops answering, the task pauses and tries again after 15 and 30 seconds, then after 1, 2 and 2 minutes, and the card says **接口暂时不可用**; it stops with **接口不可用·重试** only when the API has not answered for about six minutes. A task that fails on the network, a rate limit or an unreachable API is queued once more about two minutes later, and the paragraphs already translated are reused. If arXiv's PDF could not be downloaded together with the translation, PaperReader fetches it again in the background. Text in files that a paper loads inside a command's argument, such as a teaser figure inside `\twocolumn[...]`, stays in English.
+
+Translations are stored per arXiv version in PaperReader's `translations/` folder (in the app's settings directory), together with arXiv's PDF and a cache of translated paragraphs, and are kept until you delete them (**删除** in the sidebar, or delete the folder). A typical paper takes 2–5 minutes. Papers that arXiv provides only as PDF, without LaTeX source, cannot be translated this way. The public website keeps its **翻译 (hjfy)** link to hjfy.top.
+
 ## Settings
 
-AI reading concurrency defaults to `10` and can be set from 1–16. It is independent of the fixed Zotero PDF queue. Lower it if your AI account reaches a usage limit or tasks often wait for capacity.
+AI reading concurrency defaults to `10` and can be set from 1–16. It is independent of the fixed Zotero PDF queue. Lower it if your AI account reaches a usage limit or tasks often wait for capacity. A single read is stopped after 30 minutes.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `provider` | Codex; first setup detects available CLIs | AI service used for reading |
 | `vaultPath` | Detected when possible | Obsidian note destination |
 | `zoteroLinkedAttachmentRoot` | Detected when possible | OneDrive folder configured in Zotero |
-| `codexPath`, `claudePath`, `traePath` | Detected | Optional CLI executable paths |
+| `zoteroAttachTranslation` | `true` | Copy a finished Chinese translation into the paper's Zotero item as a second linked attachment |
+| `codexPath`, `claudePath`, `traePath` | Detected | Optional CLI executable paths. An empty `codexPath` uses the newest Codex found on this machine (PATH, npm global, the Codex desktop app's managed CLI, standalone); Settings flags an explicit path that is older than another install |
 | `pythonPath` | Detected | Python interpreter with PyMuPDF installed |
-| `codexModel` | Empty | Uses the isolated task's default model; set a name to select a model explicitly |
-| `codexReasoningEffort` | Empty | Uses the isolated task's default reasoning effort |
+| `codexModel` | Empty | Settings lists the models the current upstream offers Codex, grouped by provider so the same model name from different providers stays distinct: a gateway that `config.toml` sets with `openai_base_url` (magpie serves the models picked for Codex there), a relay's `/models`, or Codex's own `models_cache.json`. Empty follows Codex's own default `model` from `config.toml` when the upstream offers it, else the top listed model. A name the upstream does not list falls back to that list, and a run the upstream still rejects as unsupported moves on to the next listed model. A 429 from the upstream cools the job down and retries up to three times while the queue temporarily halves its parallelism; relay runs also get a larger Codex retry budget |
+| `codexReasoningEffort` | Empty | Settings offers only the levels the chosen model supports. Empty uses Codex's own `model_reasoning_effort` for its default model, else `high` when the model supports it; a level the model does not offer is clamped to the nearest one it does |
 | `model` | `sonnet` | Claude model alias |
 | `maxBudgetUsd` | `0` | Claude per-read budget in USD; `0` disables the cap |
 | `traeModel` | `gpt-5.4` | Trae model; refresh its available models in settings |
@@ -160,8 +186,13 @@ AI reading concurrency defaults to `10` and can be set from 1–16. It is indepe
 | `traeReasoningEffort` | `ultra` | Trae reasoning effort |
 | `concurrency` | `10` | Simultaneous AI reads, from 1–16 |
 | `liveBase` | Project GitHub Pages URL | Daily report source; empty uses offline content |
+| `translateBaseUrl` | Empty | OpenAI-compatible API for **翻译**. Empty detects a local gateway (magpie, Ollama, LM Studio, vLLM, llama.cpp). An optional API key is saved separately with operating-system encryption, never in `config.json` |
+| `translateModel` | Empty | Translation model from the endpoint's `/models` list. Empty picks a fast model such as Claude Haiku when the endpoint offers one |
+| `translateEffort` | Empty | `reasoning_effort` sent with each request (`minimal`–`high`); empty uses the endpoint default |
+| `translateConcurrency` | `6` | Parallel translation requests per paper, from 1–16. Up to two papers are translated at once |
+| `translateTexDir` | Empty | TeX `bin` folder containing `xelatex`; empty searches `PATH`, TeX Live and MiKTeX |
 
-Switching providers preserves each provider's settings. Codex tasks do not load your personal `config.toml`; select any required model or reasoning settings in PaperReader.
+Switching providers preserves each provider's settings. Codex tasks do not load your personal `config.toml`; they only follow its default `model`, `model_reasoning_effort` and `openai_base_url`, and the selected relay's connection fields. Choose any other model or reasoning effort in PaperReader.
 
 ## Privacy and permissions
 
@@ -172,6 +203,8 @@ Codex tasks can read the required runtime, bundled skill, Python environment, se
 Claude and Trae use their own non-interactive modes with permission prompts bypassed. They do not receive the same file-access restrictions as Codex. Use a dedicated vault and only run tasks with a CLI account you trust.
 
 Published report pages cannot access Zotero credentials or write directly to your files. Papers, PDFs, web pages, and linked repositories are still untrusted inputs; stop a reading task if its commands or output are unrelated to paper analysis. See the [security policy](../SECURITY.md) for implementation details and vulnerability reporting.
+
+**翻译** sends the paper's prose (not its formulas or references) to the configured model API; with a remote endpoint that text leaves this computer. LaTeX sources are untrusted: they are unpacked into a fresh folder with path, link and size checks, and compiled with shell escape disabled and TeX file access limited to the build folder. Downloads from arXiv are spaced at least three seconds apart. Translations are derivative works of the papers; keep them for personal use unless a paper's license allows sharing.
 
 ## Troubleshooting
 
@@ -185,6 +218,7 @@ Published report pages cannot access Zotero credentials or write directly to you
 - **An existing item cannot be repaired or removed:** check that it has the `paperreader-managed-v1` tag and remains inside `Daily Paper`. Other items are read-only in PaperReader.
 - **CLI not found or not logged in:** install and log in to the selected CLI in a terminal, then select its executable in settings. Trae requires a separately provided CLI and account.
 - **`fitz` is missing:** follow the Python setup above and select that environment's interpreter. Choose **重新检测** to check it again.
+- **Something was unstable:** **诊断日志** (diagnostics log) in Settings opens the folder with `diagnostics.log`, a record of failures and automatic retries of reading tasks, translations and Zotero saves. It contains no keys; check it for private paper titles or paths before you share it.
 - **Notes conflict across devices:** use only one sync service for the vault and let the latest copy finish syncing before opening it elsewhere.
 - **AI quota exhausted:** lower **AI 精读并发数** (AI reading concurrency), change the model, or use another configured provider. This does not change Zotero's four-task PDF queue.
 - **macOS warns about an unidentified developer or missing notarization:** verify that you trust the official download, try opening it, then go to **System Settings → Privacy & Security → Open Anyway → Open**. Older macOS versions use **System Preferences → Security & Privacy**. See [Apple's instructions](https://support.apple.com/en-us/102445). These steps do not apply to damaged-app or malware warnings; do not disable Gatekeeper globally.
@@ -211,7 +245,7 @@ After building, run `node release-audit.js --dist` on macOS. It checks the app a
 
 Build the macOS installers on macOS with `npm run dist:mac`, or the Windows installer on Windows x64 with `npm run dist:win`. The `Build PaperReader` workflow runs tests, builds and audits packages, and generates checksums. A `v*` tag also publishes the three installers and merged `SHA256SUMS.txt` to GitHub Releases. Maintainer steps are in the [release checklist](../RELEASE_CHECKLIST.md); Windows implementation and remaining work are in the [Windows roadmap](../docs/WINDOWS_ROADMAP.md).
 
-To publish from `main`, commit and push all changes, then open **Actions → Build PaperReader → Run workflow**, select **main**, and leave **publish_release** checked. The version in `app/package.json` selects the Release: `0.3.1` replaces all three installers and the checksum manifest under `v0.3.1`; a new version creates a new Release. Both platform builds and the audits must pass. The macOS job mounts both final DMGs and verifies their contents before upload. The publication job downloads all uploaded files and checks them against this build's hashes before reporting success. Uncheck **publish_release** to generate Actions artifacts only.
+To publish from `main`, commit and push all changes, then open **Actions → Build PaperReader → Run workflow**, select **main**, and leave **publish_release** checked. The version in `app/package.json` selects the Release: `0.4.0` replaces all three installers and the checksum manifest under `v0.4.0`; a new version creates a new Release. Both platform builds and the audits must pass. The macOS job mounts both final DMGs and verifies their contents before upload. The publication job downloads all uploaded files and checks them against this build's hashes before reporting success. Uncheck **publish_release** to generate Actions artifacts only.
 
 Existing release tags are not moved. A build-source section in the Release notes links to the exact installer commit and Actions run; GitHub's source archives still follow the tag. Manual publication stops if `main` has advanced since the run started; start a new run from `main` in that case. Replacing release assets is not atomic: if an upload fails, the run fails and must be repeated to restore a consistent set. Immutable Releases require a new version. CI verifies binary requirements and signing, but macOS 12 full-workflow testing remains a separate release check.
 

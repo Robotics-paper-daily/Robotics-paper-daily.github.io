@@ -2,14 +2,14 @@
 
 [English](WINDOWS_ROADMAP.md)
 
-PaperReader v0.3.1 首次提供 Windows 安装包。本文记录 Windows 已有实现、可查证的
-验证依据，以及尚需完成的验收工作。
+PaperReader 自 v0.3.1 起提供 Windows 安装包，当前已更新至 v0.4.0。本文记录 Windows
+已有实现、可查证的验证依据，以及尚需完成的验收工作。
 
 ## 1. 已发布版本
 
-[v0.3.1 Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1)
-包含面向 Windows 10/11（x64）的 `PaperReader-0.3.1-x64-Setup.exe`、两份 macOS
-DMG 和一份合并的 `SHA256SUMS.txt`。
+[v0.4.0 Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0)
+包含面向 Windows 10/11（x64）的 `PaperReader-0.4.0-x64-Setup.exe`、两份 macOS
+DMG 和一份合并的 `SHA256SUMS.txt`。v0.4.0 的功能改动已在 Windows 10/11 x64 本机完成测试。
 
 Windows 版本使用未签名的 NSIS 安装包，按用户安装，允许选择安装目录。升级时退出
 App，再运行新版 Setup 安装包。安装器配置为卸载时保留 App 数据；升级和重装行为
@@ -19,7 +19,7 @@ Windows arm64 和 Linux 暂无安装包。Authenticode 签名与新增架构列�
 安装前应校验文件，不要全局关闭 Windows 安全控制。`app/run-windows.bat` 是源码
 开发辅助脚本，不是供用户下载的发布安装包。
 
-## 2. v0.3.1 已实现内容
+## 2. 已实现内容
 
 ### Zotero 与 OneDrive
 
@@ -61,7 +61,7 @@ Windows arm64 和 Linux 暂无安装包。Authenticode 签名与新增架构列�
 
 ## 3. 验证依据与范围
 
-v0.3.1 的发布资产和构建工作流提供了打包与上述自动化检查的依据。测试覆盖 Windows
+发布资产和构建工作流提供了打包与上述自动化检查的依据。测试覆盖 Windows
 配置路径、OneDrive 根目录和属性响应、解释器检测、进程适配器及发布审计。相关
 测试包括：
 

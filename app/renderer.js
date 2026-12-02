@@ -275,6 +275,9 @@ const navFwd = document.getElementById("nav-fwd");
 const navReload = document.getElementById("nav-reload");
 const navUrl = document.getElementById("nav-url");
 const navExt = document.getElementById("nav-ext");
+const navRead = document.getElementById("nav-read");
+const navNote = document.getElementById("nav-note");
+const navZotero = document.getElementById("nav-zotero");
 
 const TAB_ICON = {
   globe:
@@ -283,6 +286,10 @@ const TAB_ICON = {
     '<svg class="tab-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.5"></path></svg>',
   close:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+  translate:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h8M8 3v2M10.5 5c-.8 3.6-3 6.4-6.5 8M6 9c1.2 1.8 2.8 3.2 4.8 4.2"></path><path d="M13 21l4-9 4 9M14.5 18h5"></path></svg>',
+  note:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>',
 };
 
 const webTabs = new Map(); // id -> { id, url, webview, tabEl, titleEl, icoEl }
@@ -317,13 +324,27 @@ function setActiveTab(id) {
   const web = id !== "home" ? webTabs.get(id) : null;
   navBar.classList.toggle("view-hidden", !web);
   if (web) updateNav(web);
+  if (web && web.kind === "note") {
+    // Keys (Space, PgDn, Ctrl+F) must reach the reader page, not the shell.
+    try { web.webview.focus(); } catch {}
+    void syncNoteTab(web);
+  }
   if (enteringHome) restoreReportScroll(); // reapply once visible (self-schedules across frames)
 }
 
 function updateNav(t) {
   let url = t.url;
   try { url = t.webview.getURL() || t.url; } catch {}
-  navUrl.textContent = url;
+  const viewer = t.kind === "translation";
+  const noteTab = t.kind === "note";
+  navUrl.textContent = viewer
+    ? `arXiv:${t.arxivId || ""} · 本地中文译文`
+    : noteTab
+      ? `笔记 · ${(t.note && t.note.title) || "（无标题）"}`
+      : url;
+  const extLabel = navExt.querySelector("span");
+  if (extLabel) extLabel.textContent = viewer ? "用系统阅读器打开" : noteTab ? "在 Obsidian 中打开" : "用浏览器打开";
+  navExt.title = viewer ? "用系统默认 PDF 阅读器打开译文" : noteTab ? "在 Obsidian 中打开这篇笔记" : "在系统浏览器打开";
   try {
     navBack.disabled = !t.webview.canGoBack();
     navFwd.disabled = !t.webview.canGoForward();
@@ -331,16 +352,31 @@ function updateNav(t) {
     navBack.disabled = true;
     navFwd.disabled = true;
   }
+  updateNavExtras(t);
 }
 
+// Extra nav buttons: 已读 on note tabs, 笔记 and 存入 Zotero on translation
+// tabs. They act from the shell; the guest pages have no privileged channel.
+function updateNavExtras(t) {
+  noteNavExtras(t);
+  zoteroNavExtras(t);
+}
+
+const TRANSLATION_VIEWER_RE = /^app:\/\/local\/translate-viewer\.html\?zh=[a-f0-9]{32}&/;
+// In-app note reader: a random per-note token is all the URL carries.
+const NOTE_VIEWER_RE = /^app:\/\/local\/note-viewer\.html\?n=[a-f0-9]{32}$/;
+const NOTE_VIEWER_NAV_RE = /^app:\/\/local\/note-viewer\.html\?n=([a-f0-9]{32})(?:#[^\s]{0,512})?$/;
+
 function openTab(url, opts = {}) {
-  if (!/^https?:\/\//i.test(url || "")) return;
+  const viewer = opts.kind === "translation" && TRANSLATION_VIEWER_RE.test(url || "");
+  const noteTab = opts.kind === "note" && NOTE_VIEWER_RE.test(url || "") && !!opts.note;
+  if (!viewer && !noteTab && !/^https?:\/\//i.test(url || "")) return null;
   for (const t of webTabs.values()) {
-    if (t.url === url) { setActiveTab(t.id); return; } // dedup: focus existing
+    if (t.url === url) { setActiveTab(t.id); return t; } // dedup: focus existing
   }
   if (webTabs.size >= MAX_WEB_TABS) {
     showShellToast(`最多同时打开 ${MAX_WEB_TABS} 个网页标签`, "info");
-    return;
+    return null;
   }
   const id = "tab" + ++tabSeq;
   const webview = document.createElement("webview");
@@ -362,6 +398,9 @@ function openTab(url, opts = {}) {
     id, url, webview, tabEl,
     titleEl: tabEl.querySelector(".tab-title"),
     icoEl: tabEl.querySelector(".tab-ico"),
+    kind: viewer ? "translation" : noteTab ? "note" : "web",
+    arxivId: viewer ? cleanString(opts.arxivId, 100) : "",
+    note: noteTab ? opts.note : null,
   };
   webTabs.set(id, t);
 
@@ -375,17 +414,22 @@ function openTab(url, opts = {}) {
   });
   webview.addEventListener("did-start-loading", () => { t.icoEl.innerHTML = TAB_ICON.spinner; });
   webview.addEventListener("did-stop-loading", () => {
-    t.icoEl.innerHTML = TAB_ICON.globe;
+    t.icoEl.innerHTML = viewer ? TAB_ICON.translate : noteTab ? TAB_ICON.note : TAB_ICON.globe;
     if (activeTabId === id) updateNav(t);
+    if (noteTab && activeTabId === id) {
+      try { webview.focus(); } catch {}
+    }
   });
   webview.addEventListener("did-navigate", () => {
     try { t.url = webview.getURL(); } catch {}
     if (activeTabId === id) updateNav(t);
+    if (noteTab) void syncNoteTab(t, { force: true });
   });
   webview.addEventListener("did-navigate-in-page", () => { if (activeTabId === id) updateNav(t); });
 
   if (opts.background) tabEl.classList.add("has-new");
   else setActiveTab(id);
+  return t;
 }
 
 function closeTab(id) {
@@ -407,10 +451,335 @@ navFwd.addEventListener("click", () => { const t = webTabs.get(activeTabId); if 
 navReload.addEventListener("click", () => { const t = webTabs.get(activeTabId); if (t) { try { t.webview.reload(); } catch {} } });
 navExt.addEventListener("click", () => {
   const t = webTabs.get(activeTabId);
-  if (!t || !bridge.openExternal) return;
+  if (!t) return;
+  if (t.kind === "note") {
+    void openNoteInObsidian(t);
+    return;
+  }
+  if (t.kind === "translation") {
+    if (bridge.translateOpenFile) {
+      Promise.resolve(bridge.translateOpenFile(t.arxivId, "zh.pdf")).then((r) => {
+        if (!r || !r.ok) showShellToast((r && r.reason) || "无法打开译文 PDF", "error");
+      });
+    }
+    return;
+  }
+  if (!bridge.openExternal) return;
   let url = t.url;
   try { url = t.webview.getURL() || t.url; } catch {}
   bridge.openExternal(url);
+});
+
+// ---- in-app note reader (app://local/note-viewer.html?n=<token>) ----
+// The guest page knows only a random per-note token: no path, no preload, no
+// IPC. Everything privileged (已读, Obsidian, Zotero) is a button in this nav.
+function noteInfo(view) {
+  const v = view && typeof view === "object" ? view : {};
+  return {
+    token: typeof v.token === "string" && /^[a-f0-9]{32}$/.test(v.token) ? v.token : "",
+    rel: cleanString(v.rel, 1000),
+    baseId: cleanBaseArxivId(v.baseId),
+    arxivId: cleanString(v.arxivId, 100),
+    title: cleanString(v.title, 300),
+    read: v.read === true,
+    canToggleRead: v.canToggleRead === true,
+    mtimeMs: Number.isFinite(v.mtimeMs) ? v.mtimeMs : 0,
+    hasPdf: v.hasPdf === true,
+    hasTranslation: v.hasTranslation === true,
+    pending: false,
+    syncedAt: Date.now(),
+  };
+}
+
+function baseIdOfArxiv(arxivId) {
+  return cleanBaseArxivId(String(arxivId || "").replace(/v\d+$/i, ""));
+}
+
+// The token of the note a tab shows right now ("" when it is not a note URL).
+function noteTokenOf(t) {
+  let url = "";
+  try { url = t.webview.getURL() || ""; } catch {}
+  if (!url || url === "about:blank") url = t.url || ""; // guest not attached yet
+  const match = NOTE_VIEWER_NAV_RE.exec(url);
+  return match ? match[1] : "";
+}
+
+async function openNoteViewer(selector) {
+  const view = await bridge.viewNote(selector);
+  if (!view || view.ok !== true || typeof view.token !== "string" || !/^[a-f0-9]{32}$/.test(view.token)) {
+    throw new Error(cleanString(view && view.reason, 200) || "找不到这篇笔记");
+  }
+  const note = noteInfo(view);
+  for (const t of webTabs.values()) {
+    if (t.kind !== "note" || !t.note || t.note.token !== note.token) continue;
+    const changed = t.note.mtimeMs !== note.mtimeMs;
+    t.note = note;
+    setActiveTab(t.id);
+    if (changed) {
+      try { t.webview.reload(); } catch {}
+    }
+    return { ok: true };
+  }
+  openTab(`app://local/note-viewer.html?n=${note.token}`, { kind: "note", note });
+  return { ok: true };
+}
+
+async function openNoteFromShell(selector) {
+  try {
+    return await openNoteViewer(selector);
+  } catch (error) {
+    showShellToast((error && error.message) || "找不到这篇笔记", "error");
+    return { ok: false };
+  }
+}
+
+// Re-read a note tab's state (title, 已读, mtime) from main. The guest is
+// reloaded only when the same note changed on disk.
+// Returns true when t.note now describes the note in the guest's current URL.
+async function syncNoteTab(t, { force = false, noReload = false } = {}) {
+  if (!t || t.kind !== "note" || !webTabs.has(t.id)) return false;
+  const token = noteTokenOf(t);
+  if (!token) {
+    closeTab(t.id); // defence in depth: main keeps note guests on note URLs
+    return false;
+  }
+  if (!force && t.note && t.note.token === token && Date.now() - (t.note.syncedAt || 0) < 2000) {
+    return !!(t.note.rel && !t.note.pending);
+  }
+  if (t.note) t.note.pending = true;
+  if (activeTabId === t.id) updateNav(t);
+  let view = null;
+  try {
+    view = await bridge.viewNote({ token });
+  } catch {}
+  if (!webTabs.has(t.id)) return false;
+  if (noteTokenOf(t) !== token) {
+    // Already on another note: that navigation runs its own sync.
+    if (t.note && t.note.token === token) t.note.pending = false;
+    return false;
+  }
+  let fresh = false;
+  if (view && view.ok === true && view.token === token) {
+    const before = t.note;
+    t.note = noteInfo(view);
+    fresh = !!t.note.rel;
+    const changed = !!(before && before.token === token && before.mtimeMs && t.note.mtimeMs !== before.mtimeMs);
+    if (changed && !noReload) {
+      try { t.webview.reload(); } catch {}
+    }
+  } else {
+    // Main no longer resolves the note this tab shows (deleted, moved, vault
+    // switched, link expired): never act on the note the tab showed before.
+    // A note too large to show can still be opened in Obsidian.
+    const tooLarge = !!(view && view.code === "TOO_LARGE" && typeof view.rel === "string");
+    t.note = {
+      ...noteInfo({ token, rel: tooLarge ? view.rel : "" }),
+      title: tooLarge ? "笔记超过 2 MB" : "无法打开这篇笔记",
+    };
+  }
+  if (activeTabId === t.id) updateNav(t);
+  return fresh;
+}
+
+// The vault's { baseId: { rel, read } } map, cached for 30 s and shared by
+// the report RPC, the search panel and the translation-tab nav.
+function readPapersMap() {
+  if (readPapersCache && Date.now() - readPapersCache.at <= 30_000) {
+    return Promise.resolve(readPapersCache.value || {});
+  }
+  if (readPapersPending) return readPapersPending;
+  const generation = readPapersGeneration;
+  const pending = Promise.resolve()
+    .then(() => bridge.readPapers())
+    .then(
+      (value) => {
+        if (readPapersPending === pending) readPapersPending = null;
+        if (generation === readPapersGeneration) readPapersCache = { at: Date.now(), value };
+        return value || {};
+      },
+      (error) => {
+        if (readPapersPending === pending) readPapersPending = null;
+        throw error;
+      }
+    );
+  readPapersPending = pending;
+  return pending;
+}
+
+function invalidateReadPapers() {
+  readPapersCache = null;
+  readPapersPending = null;
+  readPapersGeneration += 1;
+}
+
+function noteNavExtras(t) {
+  const note = t && t.kind === "note" ? t.note : null;
+  if (navRead) {
+    const show = !!(note && note.canToggleRead);
+    navRead.hidden = !show;
+    if (show) {
+      const label = navRead.querySelector("span");
+      if (label) label.textContent = t.noteWriting ? "保存中…" : note.read ? "已读" : "标为已读";
+      navRead.disabled = t.noteWriting === true || note.pending === true;
+      navRead.classList.toggle("on", note.read === true);
+      navRead.title = note.read
+        ? "已读；点击改回未读（改写笔记末尾的「已读」复选框）"
+        : "勾选笔记末尾的「已读」复选框（Obsidian 中同步可见）";
+    }
+  }
+  if (navNote) {
+    const baseId = t && t.kind === "translation" ? baseIdOfArxiv(t.arxivId) : "";
+    const fresh = !!(readPapersCache && Date.now() - readPapersCache.at <= 30_000);
+    const map = fresh ? readPapersCache.value || {} : null;
+    navNote.hidden = !(baseId && map && map[baseId] && map[baseId].rel);
+    if (baseId && !fresh) {
+      readPapersMap().then(
+        () => {
+          if (webTabs.get(activeTabId) === t && readPapersCache) noteNavExtras(t);
+        },
+        () => {}
+      );
+    }
+  }
+}
+
+// 存入 Zotero on translation tabs (only with Zotero configured).
+function zoteroNavExtras(t) {
+  if (!navZotero) return;
+  const baseId = t && t.kind === "translation" ? baseIdOfArxiv(t.arxivId) : "";
+  if (!baseId || !zoteroTranslationSync || !getZoteroSaver()) {
+    navZotero.hidden = true;
+    return;
+  }
+  const z = zoteroTranslationButton(baseId);
+  navZotero.hidden = false;
+  navZotero.disabled = z.disabled;
+  navZotero.title = z.title;
+  const label = navZotero.querySelector("span");
+  if (label) label.textContent = z.label;
+}
+
+async function toggleNoteRead(t) {
+  if (!t || t.kind !== "note" || !t.note || t.noteWriting) return;
+  t.noteWriting = true;
+  if (activeTabId === t.id) updateNav(t);
+  try {
+    const fresh = await syncNoteTab(t, { force: true, noReload: true });
+    const note = t.note;
+    // Write only to the note the tab shows right now, as main just resolved it.
+    if (!fresh || !webTabs.has(t.id) || !note || note.token !== noteTokenOf(t) || !note.canToggleRead || !note.rel) return;
+    const target = note.read !== true;
+    let r;
+    try {
+      r = await bridge.setReadStatus(note.rel, target);
+    } catch (error) {
+      r = { ok: false, reason: error && error.message };
+    }
+    if (!r || !r.ok) {
+      showShellToast(`无法写入已读标记：${cleanString(r && r.reason, 120) || "未知错误"}`, "error");
+      return;
+    }
+    afterNoteReadChanged(note.rel, note.baseId, typeof r.read === "boolean" ? r.read : target);
+  } finally {
+    t.noteWriting = false;
+    if (webTabs.has(t.id) && activeTabId === t.id) {
+      updateNav(t);
+      // Back to the page, so Space scrolls the note instead of pressing 已读 again.
+      try { t.webview.focus(); } catch {}
+    }
+  }
+}
+
+// One note's 已读 checkbox changed (nav, report card): refresh every view of
+// it. Hidden tabs reload; the visible one re-checks note.json itself when it
+// next gets focus.
+function afterNoteReadChanged(rel, baseId, read) {
+  invalidateReadPapers();
+  const key = String(rel || "").toLowerCase();
+  for (const t of webTabs.values()) {
+    if (t.kind !== "note" || !t.note || !key || String(t.note.rel || "").toLowerCase() !== key) continue;
+    t.note.read = read === true;
+    if (t.id !== activeTabId) {
+      try { t.webview.reload(); } catch {}
+    }
+    void syncNoteTab(t, { force: true, noReload: true });
+  }
+  postNoteStatus(baseId, rel, read === true);
+  const active = webTabs.get(activeTabId);
+  if (active) updateNav(active);
+}
+
+// A finished 帮我读 job wrote (or rewrote) a note: the vault map is stale, the
+// report card can offer 已读 at once, and open tabs of that paper re-sync.
+function onReadJobDone(evt) {
+  if (!evt || evt.kind === "translate") return;
+  invalidateReadPapers();
+  const baseId = baseIdOfArxiv(evt.arxivId);
+  const rel = cleanString(evt.noteRel, 1000);
+  if (!baseId || !rel) return;
+  if (evt.reportFile === reportFileName()) postNoteStatus(baseId, rel, false);
+  for (const t of webTabs.values()) {
+    if (t.kind === "note" && t.note && t.note.baseId === baseId) void syncNoteTab(t, { force: true });
+  }
+}
+
+async function openNoteInObsidian(t) {
+  const fail = () => showShellToast("无法在 Obsidian 中打开：找不到这篇笔记", "error");
+  if (!t || t.kind !== "note") return;
+  // Act only on the note the tab shows now (a navigation may still be syncing).
+  if (!t.note || t.note.token !== noteTokenOf(t) || t.note.pending) await syncNoteTab(t, { force: true, noReload: true });
+  const rel = t.note && t.note.token === noteTokenOf(t) ? t.note.rel : "";
+  if (!rel) {
+    fail();
+    return;
+  }
+  let r = null;
+  try {
+    r = await bridge.openNote(rel);
+  } catch {}
+  if (!r || !r.ok) fail();
+}
+
+function openJobInObsidian(jobId) {
+  const fail = () => showShellToast("无法在 Obsidian 中打开：找不到这篇笔记", "error");
+  Promise.resolve(bridge.openInObsidian(jobId)).then((r) => {
+    if (!r || !r.ok) fail();
+  }, fail);
+}
+
+if (navRead) {
+  navRead.addEventListener("click", () => {
+    const t = webTabs.get(activeTabId);
+    if (t && t.kind === "note") void toggleNoteRead(t);
+  });
+}
+if (navNote) {
+  navNote.addEventListener("click", async () => {
+    const t = webTabs.get(activeTabId);
+    const baseId = t && t.kind === "translation" ? baseIdOfArxiv(t.arxivId) : "";
+    if (!baseId) return;
+    let entry = null;
+    try {
+      entry = (await readPapersMap())[baseId];
+    } catch {}
+    if (!entry || !entry.rel) {
+      showShellToast("找不到这篇论文的笔记", "error");
+      return;
+    }
+    await openNoteFromShell({ rel: entry.rel, baseId });
+  });
+}
+if (navZotero) {
+  navZotero.addEventListener("click", () => {
+    const t = webTabs.get(activeTabId);
+    const baseId = t && t.kind === "translation" ? baseIdOfArxiv(t.arxivId) : "";
+    if (baseId) triggerZoteroTranslation(baseId, "manual");
+  });
+}
+// Coming back from Obsidian: re-check the visible note (best effort).
+window.addEventListener("focus", () => {
+  const t = webTabs.get(activeTabId);
+  if (t && t.kind === "note") void syncNoteTab(t);
 });
 
 if (bridge && bridge.onOpenTab) bridge.onOpenTab((url) => openTab(url, { background: true }));
@@ -446,12 +815,116 @@ const getZoteroSaver = () => {
   try {
     if (_zoteroCredentials && window.ZoteroSave) {
       _zoteroSaver = window.ZoteroSave.fromSession(_zoteroCredentials, bridge);
+      // Every failed add or remove, from any entry point (cards, search,
+      // read modal), lands in the diagnostics log, and so do the client's
+      // automatic retries and rate-limit pauses (at most one line per kind
+      // every 10 s).
+      if (_zoteroSaver && _zoteroSaver.client) {
+        const lastLogged = new Map();
+        _zoteroSaver.client.onEvent = (ev) => {
+          if (!ev || (ev.type !== "retry" && ev.type !== "pause")) return;
+          const key = `${ev.type}:${ev.status || ev.cause || ""}`;
+          const now = Date.now();
+          if (now - (lastLogged.get(key) || 0) < 10_000) return;
+          lastLogged.set(key, now);
+          logDiag(`zotero.${ev.type}`, {
+            code: ev.type === "pause" ? cleanString(ev.cause, 40) : `${cleanString(ev.method, 10)} ${cleanString(ev.endpoint, 80)}`,
+            status: Number.isFinite(ev.status) ? ev.status : undefined,
+            message: ev.type === "pause" ? `wait ${ev.ms} ms` : `attempt ${ev.attempt}, wait ${ev.waitMs} ms`,
+          });
+        };
+      }
+      if (_zoteroSaver) {
+        for (const method of ["add", "remove"]) {
+          if (typeof _zoteroSaver[method] !== "function") continue;
+          const original = _zoteroSaver[method].bind(_zoteroSaver);
+          _zoteroSaver[method] = (...args) =>
+            original(...args).catch((error) => {
+              logDiag(`zotero.${method}.failed`, { code: error && error.code, message: error && error.message });
+              throw error;
+            });
+        }
+      }
+      // Saving a paper (card, search panel or read modal) also attaches its
+      // finished Chinese translation to the same Zotero item.
+      _zoteroSaver.onAdded = (r, baseId) => {
+        if (r && r.ok && r.managed !== false && ["complete", "repaired", "already-added"].includes(r.status)) {
+          triggerZoteroTranslation(baseId, "after-add");
+        }
+      };
     }
   } catch (e) {
     console.warn("[renderer] zotero saver init failed:", e);
   }
   return _zoteroSaver;
 };
+
+// Diagnostics log (main writes <userData>/logs/diagnostics.log): an event name
+// plus a few short fields, never credentials. Fire and forget.
+function logDiag(event, fields = {}) {
+  if (!bridge || typeof bridge.diagLog !== "function") return;
+  const entry = { event };
+  for (const key of ["baseId", "code", "message", "reason"]) {
+    if (typeof fields[key] === "string" && fields[key]) entry[key] = fields[key].slice(0, 500);
+  }
+  if (Number.isFinite(fields.status)) entry.status = fields.status;
+  try {
+    Promise.resolve(bridge.diagLog(entry)).catch(() => {});
+  } catch {}
+}
+
+// Second Zotero attachment: a paper's finished Chinese translation, in the same
+// item as the original (app/zotero-translation-sync.js decides and reports).
+const loggedTranslationFailures = new Map(); // baseId -> reason last logged
+function onZoteroTranslationChange(baseId, snapshot) {
+  const id = cleanBaseArxivId(baseId);
+  if (id && snapshot && snapshot.state === "failed") {
+    const reason = cleanString(snapshot.reason, 300);
+    if (loggedTranslationFailures.get(id) !== reason) {
+      loggedTranslationFailures.set(id, reason);
+      logDiag("zotero.translation.failed", { baseId: id, message: reason });
+    }
+  } else if (id) {
+    loggedTranslationFailures.delete(id);
+  }
+  rows.forEach((rec) => {
+    if (rec.data.kind === "translate" && (!id || rec.data.baseId === id)) renderActions(rec);
+  });
+  const active = webTabs.get(activeTabId);
+  if (active) updateNavExtras(active);
+}
+const zoteroTranslationSync =
+  window.ZoteroTranslationSync && typeof window.ZoteroTranslationSync.create === "function"
+    ? window.ZoteroTranslationSync.create({
+        getSaver: () => getZoteroSaver(),
+        getSettings: () => bridge.getSettings(),
+        translateOutputs: (ids) => bridge.translateOutputs(ids),
+        toast: showShellToast,
+        onChange: onZoteroTranslationChange,
+      })
+    : null;
+
+function triggerZoteroTranslation(baseId, reason) {
+  if (!zoteroTranslationSync) return;
+  try {
+    Promise.resolve(zoteroTranslationSync.trigger(baseId, reason)).catch((error) => {
+      console.warn("[renderer] Zotero translation sync failed:", error);
+    });
+  } catch (error) {
+    console.warn("[renderer] Zotero translation sync failed:", error);
+  }
+}
+
+// Label, disabled flag and tooltip of the 存入 Zotero button family (the
+// strings live in zotero-translation-sync.js).
+function zoteroTranslationButton(baseId) {
+  const b = zoteroTranslationSync && typeof zoteroTranslationSync.button === "function"
+    ? zoteroTranslationSync.button(baseId)
+    : null;
+  if (!b) return { label: "存入 Zotero", disabled: false, title: "" };
+  const title = cleanString(b.title, 200) || (b.disabled ? "" : "把本地中文译文 PDF 作为第二个附件存入同一个 Zotero 条目");
+  return { label: cleanString(b.label, 40) || "存入 Zotero", disabled: !!b.disabled, title };
+}
 
 function zoteroLibraryBaseId(value) {
   const id =
@@ -495,7 +968,11 @@ const reportZoteroRefs = new Map(); // opaque ref -> { itemKey, baseId, title }
 const reportZoteroKeyRefs = new Map(); // real key -> opaque ref
 const reportNoteRefs = new Map(); // opaque ref -> { relNoExt, baseId }
 const reportNotePathRefs = new Map(); // real relative path -> opaque ref
+// Base ids the current report asked about: note-status events go only to these.
+const reportKnownBaseIds = new Set();
 let readPapersCache = null;
+let readPapersPending = null;
+let readPapersGeneration = 0;
 let reportRpcRateStartedAt = 0;
 let reportRpcRateCount = 0;
 
@@ -504,7 +981,34 @@ function resetReportRpcState() {
   reportZoteroKeyRefs.clear();
   reportNoteRefs.clear();
   reportNotePathRefs.clear();
+  reportKnownBaseIds.clear();
   delete frame.dataset.reportReady;
+}
+
+// Tell the report that one of its papers now has a note, or that a note's 已读
+// checkbox changed. Only for papers this report asked about.
+function postNoteStatus(baseId, rel, read) {
+  const id = cleanBaseArxivId(baseId);
+  if (!id || !reportKnownBaseIds.has(id) || !rel) return;
+  let noteRef;
+  try {
+    noteRef = reportNoteRef(rel, id);
+  } catch {
+    return;
+  }
+  try {
+    const w = frame.contentWindow;
+    if (!w) return;
+    w.postMessage(
+      {
+        channel: REPORT_RPC_CHANNEL,
+        type: "event",
+        event: "note-status",
+        payload: { baseId: id, noteRef, read: read === true },
+      },
+      "*"
+    );
+  } catch {}
 }
 
 function reportNoteRef(relNoExt, baseId) {
@@ -654,6 +1158,196 @@ function cleanPaper(value) {
   };
 }
 
+// ---- local full-text translation (shell side) ----
+// The report only ever sees per-paper state; output tokens and paths stay in
+// the shell/main process.
+
+// Card wording for failures the user cannot fix by clicking again (or can,
+// after fixing their TeX). Fixed shell-side text only: error messages quote
+// LaTeX logs and local paths and never reach the report.
+const TRANSLATE_FAILURES = Object.freeze({
+  NO_SOURCE: { reason: "无源码", retryable: false, hint: "这篇论文在 arXiv 上只有 PDF，没有 LaTeX 源码，无法本地翻译" },
+  SOURCE_NOT_PUBLIC: { reason: "源码未公开", retryable: false, hint: "作者没有公开这篇论文的 LaTeX 源码，无法本地翻译" },
+  ARXIV_WITHDRAWN: { reason: "已撤回", retryable: false, hint: "这个版本已被作者在 arXiv 上撤回" },
+  ARXIV_NOT_FOUND: { reason: "未找到", retryable: false, hint: "arXiv 上找不到这篇论文" },
+  NO_MAIN_TEX: { reason: "无法解析", retryable: false, hint: "源码中找不到主 .tex 文件，无法本地翻译" },
+  SEGMENT_FAILED: { reason: "无法解析", retryable: false, hint: "无法解析这篇论文的 LaTeX 源码" },
+  NOTHING_TO_TRANSLATE: { reason: "无正文", retryable: false, hint: "源码中没有找到可翻译的正文" },
+  ORIGINAL_DOES_NOT_COMPILE: {
+    reason: "无法编译·重试",
+    retryable: true,
+    hint: "原始 LaTeX 在本机 XeLaTeX 下无法编译（原因见右侧「阅读任务」）；补装缺失的宏包后可点击重试",
+  },
+  COMPILE_FAILED: { reason: "编译失败·重试", retryable: true, hint: "中文 PDF 编译失败（原因见右侧「阅读任务」），点击重试" },
+  API_UNAVAILABLE: { reason: "接口不可用·重试", retryable: true, hint: "大模型接口连续请求失败；确认网关在运行后点击重试（已译段落会复用）" },
+  FLATTEN_BREAKS_COMPILE: {
+    reason: "无法合并源码",
+    retryable: false,
+    hint: "论文源码本身可以编译，但把 \\input 文件合并进主文件后无法编译（PaperReader 暂时处理不了这种写法，原因见右侧「阅读任务」）",
+  },
+});
+
+function translateFailure(code) {
+  return Object.prototype.hasOwnProperty.call(TRANSLATE_FAILURES, code) ? TRANSLATE_FAILURES[code] : null;
+}
+
+function untranslatedCount(value) {
+  return Number.isInteger(value) && value > 0 ? Math.min(value, 99999) : 0;
+}
+
+function translationJobView(job) {
+  const failure = job.state === "error" ? translateFailure(job.errorCode) : null;
+  return {
+    state: cleanString(job.state, 30),
+    jobId: cleanString(job.jobId, 128),
+    phase: cleanString(job.phase, 40),
+    label: job.state === "error" ? "翻译失败" : cleanString(job.label, 120),
+    percent: Number.isFinite(job.percent) ? Math.max(0, Math.min(100, Math.round(job.percent))) : null,
+    retryable: !failure || failure.retryable,
+    reason: failure ? failure.reason : "",
+    hint: failure ? failure.hint : "",
+    untranslated: job.state === "done" ? untranslatedCount(job.untranslated) : 0,
+  };
+}
+
+function outputView(output) {
+  return {
+    state: "done",
+    jobId: "",
+    phase: "done",
+    label: "译文",
+    percent: 100,
+    retryable: true,
+    reason: "",
+    hint: "",
+    untranslated: untranslatedCount(output && output.stats && output.stats.untranslated),
+  };
+}
+
+// Papers known to have a finished translation (any version), so stale sidebar
+// rows of the same paper offer 打开译文 instead of re-running it.
+const translatedBaseIds = new Set();
+
+async function translationStatusFor(baseIds) {
+  const [jobs, outputs] = await Promise.all([
+    bridge.translateList ? bridge.translateList() : [],
+    bridge.translateOutputs ? bridge.translateOutputs(baseIds) : {},
+  ]);
+  const status = {};
+  for (const baseId of baseIds) {
+    const mine = (Array.isArray(jobs) ? jobs : []).filter((job) => job && job.baseId === baseId);
+    const latest = mine[mine.length - 1];
+    if (outputs && outputs[baseId]) translatedBaseIds.add(baseId);
+    else translatedBaseIds.delete(baseId);
+    if (latest && (latest.state === "queued" || latest.state === "running")) {
+      status[baseId] = translationJobView(latest);
+    } else if (outputs && outputs[baseId]) {
+      status[baseId] = outputView(outputs[baseId]);
+    } else if (latest && latest.state === "error") {
+      status[baseId] = translationJobView(latest);
+    }
+  }
+  return status;
+}
+
+function translationViewerUrl(output) {
+  const params = new URLSearchParams({
+    zh: output.token,
+    orig: output.hasOriginal ? "1" : "0",
+    id: output.arxivId || "",
+    title: (output.title || "").slice(0, 300),
+    // A re-run keeps the token; the version makes the reopened tab load the new PDF.
+    v: String(output.finishedAt || "").replace(/[^0-9A-Za-z:.-]/g, "").slice(0, 40),
+  });
+  return `app://local/translate-viewer.html?${params.toString()}`;
+}
+
+async function openTranslationViewer(baseId) {
+  const outputs = await bridge.translateOutputs([baseId]);
+  const output = outputs && outputs[baseId];
+  if (!output || !/^[a-f0-9]{32}$/.test(output.token || "")) {
+    throw new Error("还没有这篇论文的译文");
+  }
+  const url = translationViewerUrl(output);
+  const sameOutput = `app://local/translate-viewer.html?zh=${output.token}&`;
+  for (const t of [...webTabs.values()]) {
+    if (t.url !== url && typeof t.url === "string" && t.url.startsWith(sameOutput)) closeTab(t.id); // an older build of this PDF
+  }
+  openTab(url, { kind: "translation", arxivId: output.arxivId });
+  return { ok: true };
+}
+
+async function openTranslationForArxiv(arxivId) {
+  const baseId = cleanBaseArxivId(String(arxivId || "").replace(/v\d+$/i, ""));
+  if (!baseId) return;
+  try {
+    await openTranslationViewer(baseId);
+  } catch (error) {
+    showShellToast(error.message || "无法打开译文", "error");
+  }
+}
+
+async function startTranslationFromSidebar(d) {
+  try {
+    const result = await bridge.translateStart({
+      arxivId: d.arxivId,
+      title: d.title,
+      reportFile: d.reportFile,
+      paperIndex: d.paperIndex,
+    });
+    if (!result || !result.ok) showShellToast(`无法开始翻译：${(result && result.reason) || "未知错误"}`, "error");
+  } catch (error) {
+    showShellToast(`无法开始翻译：${error.message}`, "error");
+  }
+}
+
+async function openTranslationFolder(d) {
+  try {
+    const r = await bridge.translateOpenFolder(d.arxivId);
+    if (!r || !r.ok) showShellToast((r && r.reason) || "找不到这篇论文的译文", "error");
+  } catch (error) {
+    showShellToast(error.message || "无法打开文件夹", "error");
+  }
+}
+
+async function removeTranslation(d) {
+  const name = (d.title || d.arxivId || "").slice(0, 80);
+  if (!window.confirm(`删除这篇论文的本地译文？\n${name}\n\n中文 PDF、原文 PDF 和翻译缓存都会被删除。\n已存入 Zotero 的译文副本不受影响。`)) return;
+  let result;
+  try {
+    result = await bridge.translateRemove(d.arxivId);
+  } catch (error) {
+    result = { ok: false, reason: error.message };
+  }
+  if (!result || !result.ok) {
+    showShellToast(`删除失败：${(result && result.reason) || "未知错误"}`, "error");
+    return;
+  }
+  rows.forEach((rec) => {
+    if (rec.data.kind === "translate" && rec.data.arxivId === d.arxivId && rec.data.state === "done") {
+      upsertJob({ ...rec.data, state: "removed", phase: "removed", label: "译文已删除", percent: 0, untranslated: 0 });
+    }
+  });
+  await refreshTranslationCards(d.baseId);
+  showShellToast("已删除译文", "info");
+}
+
+// Re-derive one paper's card state (same precedence as a report load) and
+// push it to the report; rows of that paper re-render their actions.
+async function refreshTranslationCards(baseIdRaw, fallbackEvt) {
+  const baseId = cleanBaseArxivId(baseIdRaw);
+  if (!baseId) return;
+  let view = null;
+  try {
+    view = (await translationStatusFor([baseId]))[baseId] || null;
+  } catch {}
+  if (!view) view = fallbackEvt ? translationJobView(fallbackEvt) : { ...translationJobView({ state: "idle" }), state: "idle" };
+  postTranslateView(baseId, view);
+  rows.forEach((rec) => {
+    if (rec.data.kind === "translate" && rec.data.baseId === baseId) renderActions(rec);
+  });
+}
+
 async function handleReportRequest(method, payload) {
   switch (method) {
     case "paper:read": {
@@ -696,10 +1390,11 @@ async function handleReportRequest(method, payload) {
         ? payload.baseIds.slice(0, 250).map(cleanBaseArxivId).filter(Boolean)
         : [];
       if (!requested.length) return {};
-      if (!readPapersCache || Date.now() - readPapersCache.at > 30_000) {
-        readPapersCache = { at: Date.now(), value: await bridge.readPapers() };
+      for (const baseId of requested) {
+        if (reportKnownBaseIds.size >= 2000) break;
+        reportKnownBaseIds.add(baseId);
       }
-      const source = readPapersCache.value;
+      const source = await readPapersMap();
       const scoped = {};
       for (const baseId of new Set(requested)) {
         const entry = source && source[baseId];
@@ -716,16 +1411,22 @@ async function handleReportRequest(method, payload) {
       const record = reportNoteRefs.get(cleanString(payload && payload.noteRef, 100));
       if (!record) throw new Error("笔记引用已失效，请刷新后重试");
       await requireReportGesture("vault-open", { identity: record.baseId });
-      return bridge.openNote(record.relNoExt);
+      const r = await bridge.openNote(record.relNoExt);
+      return { ok: !!(r && r.ok) };
     }
     case "vault:setReadStatus": {
       requireCurrentReport(payload);
       const record = reportNoteRefs.get(cleanString(payload && payload.noteRef, 100));
       if (!record) throw new Error("笔记引用已失效，请刷新后重试");
+      const wanted = !!(payload && payload.read);
       await requireReportGesture("vault-update", {
-        identity: `${record.baseId}:${payload && payload.read ? "read" : "unread"}`,
+        identity: `${record.baseId}:${wanted ? "read" : "unread"}`,
       });
-      return bridge.setReadStatus(record.relNoExt, !!(payload && payload.read));
+      const r = await bridge.setReadStatus(record.relNoExt, wanted);
+      const ok = !!(r && r.ok);
+      const read = ok && typeof r.read === "boolean" ? r.read : wanted;
+      if (ok) afterNoteReadChanged(record.relNoExt, record.baseId, read);
+      return { ok, read, ...(r && !r.ok ? { reason: cleanString(r.reason, 120) } : {}) };
     }
     case "job:openInObsidian": {
       requireCurrentReport(payload);
@@ -736,7 +1437,66 @@ async function handleReportRequest(method, payload) {
         throw new Error("任务不属于当前报告");
       }
       await requireReportGesture("vault-open", { identity: jobId });
-      return bridge.openInObsidian(jobId);
+      const r = await bridge.openInObsidian(jobId);
+      return { ok: !!(r && r.ok) };
+    }
+    case "vault:viewNote": {
+      requireCurrentReport(payload);
+      const record = reportNoteRefs.get(cleanString(payload && payload.noteRef, 100));
+      if (!record) throw new Error("笔记引用已失效，请刷新后重试");
+      await requireReportGesture("vault-open", { identity: record.baseId });
+      await openNoteViewer({ rel: record.relNoExt, baseId: record.baseId });
+      return { ok: true };
+    }
+    case "job:viewNote": {
+      requireCurrentReport(payload);
+      const jobId = cleanString(payload && payload.jobId, 128);
+      if (!/^[a-z0-9_-]+$/i.test(jobId)) throw new Error("无效的任务 ID");
+      const jobs = await bridge.listJobs();
+      if (!(jobs || []).some((job) => job && job.id === jobId && job.reportFile === reportFileName())) {
+        throw new Error("任务不属于当前报告");
+      }
+      await requireReportGesture("vault-open", { identity: jobId });
+      await openNoteViewer({ jobId });
+      return { ok: true };
+    }
+    case "translate:start": {
+      requireCurrentReport(payload);
+      const p = payload && typeof payload === "object" ? payload : {};
+      const paper = p.paper && typeof p.paper === "object" ? p.paper : {};
+      const url = cleanArxivUrl(paper.url);
+      // The job translates exactly the version named by the validated URL.
+      const arxivId = arxivIdentity(url);
+      if (!arxivId) throw new Error("无法从论文 URL 派生 arXiv ID");
+      await requireReportGesture("paper-translate", { identity: arxivId });
+      const result = await bridge.translateStart({
+        arxivId,
+        title: cleanString(paper.title, 400),
+        reportFile: reportFileName(),
+        paperIndex: /^\d{1,5}$/.test(String(p.paperIndex)) ? Number(p.paperIndex) : -1,
+      });
+      return {
+        ok: !!(result && result.ok),
+        jobId: cleanString(result && result.jobId, 128),
+        state: cleanString(result && result.state, 30),
+        code: cleanString(result && result.code, 40),
+        reason: cleanString(result && result.reason, 300),
+      };
+    }
+    case "translate:status": {
+      requireCurrentReport(payload);
+      const requested = Array.isArray(payload && payload.baseIds)
+        ? payload.baseIds.slice(0, 250).map(cleanBaseArxivId).filter(Boolean)
+        : [];
+      if (!requested.length) return {};
+      return translationStatusFor(requested);
+    }
+    case "translate:open": {
+      requireCurrentReport(payload);
+      const baseId = cleanBaseArxivId(payload && payload.baseId);
+      if (!baseId) throw new Error("无效的论文编号");
+      await requireReportGesture("translation-open", { identity: baseId });
+      return openTranslationViewer(baseId);
     }
     case "zotero:add": {
       requireCurrentReport(payload);
@@ -1037,7 +1797,8 @@ const SEARCH_EXAMPLES = [
   "manipulation",
   "diffusion policy",
 ];
-const SR_READ_LABELS = { idle: "帮我读", busy: "读取中", done: "已生成", error: "重试" };
+const SR_READ_LABELS = { idle: "帮我读", busy: "读取中", done: "阅读笔记", note: "笔记", error: "重试" };
+let searchNoteReconcileSequence = 0;
 
 let miniSearch = null;
 let indexState = "none"; // none | loading | ready | error
@@ -1147,6 +1908,7 @@ function renderSearch() {
   const saver = getZoteroSaver();
   results.slice(0, 100).forEach((r) => searchResults.appendChild(buildResultCard(r, saver)));
   if (saver) void reconcileSearchZoteroButtons(saver);
+  void reconcileSearchNoteButtons();
   if (results.length > 100) {
     const more = document.createElement("div");
     more.className = "search-empty";
@@ -1181,7 +1943,9 @@ function buildResultCard(r, saver) {
       closeSearch();
     }
   });
-  card.querySelector(".sr-read").addEventListener("click", (e) => startSearchRead(e.currentTarget, r));
+  const readButton = card.querySelector(".sr-read");
+  readButton.dataset.baseId = zoteroLibraryBaseId(r.url) || "";
+  readButton.addEventListener("click", (e) => startSearchRead(e.currentTarget, r));
   if (saver) {
     const zoteroButton = card.querySelector(".sr-zotero");
     zoteroButton.dataset.baseId = zoteroLibraryBaseId(r.url) || "";
@@ -1223,18 +1987,57 @@ async function reconcileSearchZoteroButtons(saver) {
 function setSearchReadBtn(btn, state, label) {
   btn.classList.toggle("busy", state === "busy");
   btn.classList.toggle("done", state === "done");
+  btn.classList.toggle("note", state === "note");
+  btn.title =
+    state === "done" || state === "note"
+      ? "在 PaperReader 中阅读这篇论文的笔记"
+      : state === "busy"
+        ? "正在精读，进度见右侧「阅读任务」"
+        : "用本地 AI CLI 精读这篇并生成 Obsidian 笔记";
   const l = btn.querySelector(".lbl");
   if (l) l.textContent = label || SR_READ_LABELS[state] || SR_READ_LABELS.idle;
 }
 
+// Results whose paper already has a note in the vault offer 笔记 instead of a
+// second read.
+async function reconcileSearchNoteButtons() {
+  const sequence = ++searchNoteReconcileSequence;
+  let map;
+  try {
+    map = await readPapersMap();
+  } catch {
+    return;
+  }
+  if (sequence !== searchNoteReconcileSequence) return;
+  for (const btn of searchResults.querySelectorAll(".sr-read")) {
+    const entry = btn.dataset.baseId && map && map[btn.dataset.baseId];
+    if (!entry || !entry.rel) continue;
+    btn.dataset.noteRel = entry.rel;
+    if (!btn.classList.contains("busy") && !btn.classList.contains("done")) setSearchReadBtn(btn, "note");
+  }
+}
+
 function startSearchRead(btn, r) {
   if (btn.classList.contains("busy")) return;
+  if (btn.classList.contains("done") && btn.dataset.jobId) {
+    void openNoteFromShell({ jobId: btn.dataset.jobId });
+    closeSearch();
+    return;
+  }
+  if (btn.dataset.noteRel) {
+    void openNoteFromShell({ rel: btn.dataset.noteRel, baseId: btn.dataset.baseId || "" });
+    closeSearch();
+    return;
+  }
   setSearchReadBtn(btn, "busy");
   bridge
     .read({ url: r.url, title: r.title, arxivId: window.extractArxivId ? window.extractArxivId(r.url) : null })
     .then((res) => {
       if (res && (res.ok || res.reason === "already-running")) {
-        if (res.jobId) searchReadByJob.set(res.jobId, btn);
+        if (res.jobId) {
+          searchReadByJob.set(res.jobId, btn);
+          btn.dataset.jobId = res.jobId;
+        }
         setSearchReadBtn(btn, "busy", "读取中");
         showShellToast("已加入阅读任务，进度见右侧", "info");
       } else {
@@ -1386,7 +2189,7 @@ function tokensLine(u, cost) {
 
 function makeRow(evt) {
   const el = document.createElement("div");
-  el.className = "job";
+  el.className = "job" + (evt.kind === "translate" ? " job-translate" : "");
   el.innerHTML = `
     <div class="job-title"></div>
     <div class="job-meta"><span class="job-phase"></span><span class="job-elapsed"></span></div>
@@ -1394,26 +2197,63 @@ function makeRow(evt) {
     <div class="job-tokens" style="display:none"></div>
     <div class="job-detail" style="display:none"></div>
     <div class="job-actions"></div>`;
-  el.querySelector(".job-title").textContent = evt.title || evt.url || "(paper)";
+  const titleEl = el.querySelector(".job-title");
+  if (evt.kind === "translate") {
+    const tag = document.createElement("span");
+    tag.className = "job-kind";
+    tag.textContent = "译";
+    titleEl.appendChild(tag);
+  }
+  titleEl.appendChild(document.createTextNode(evt.title || evt.url || (evt.arxivId ? `arXiv:${evt.arxivId}` : "(paper)")));
   jobListEl.insertBefore(el, jobListEl.firstChild);
   return el;
+}
+
+function renderTranslateActions(d, add) {
+  if (d.state === "running" || d.state === "queued") {
+    add("取消", "danger", () => bridge.translateCancel(d.jobId));
+  } else if (d.state === "done") {
+    add("打开译文", "primary", () => openTranslationForArxiv(d.arxivId));
+    // Failed segments are re-requested; finished ones come from the cache.
+    if (untranslatedCount(d.untranslated)) add("补译", "", () => startTranslationFromSidebar(d));
+    if (zoteroTranslationSync && getZoteroSaver()) {
+      const z = zoteroTranslationButton(d.baseId);
+      add(z.label, "", () => triggerZoteroTranslation(d.baseId, "manual"), { disabled: z.disabled, title: z.title });
+    }
+    add("文件夹", "", () => openTranslationFolder(d));
+    add("删除", "danger", () => removeTranslation(d));
+  } else if (d.state === "error" || d.state === "canceled") {
+    if (translatedBaseIds.has(d.baseId)) {
+      add("打开译文", "primary", () => openTranslationForArxiv(d.arxivId));
+    } else if (d.state === "canceled" || !translateFailure(d.errorCode) || translateFailure(d.errorCode).retryable) {
+      add("重试", "primary", () => startTranslationFromSidebar(d));
+    }
+  }
 }
 
 function renderActions(rec) {
   const wrap = rec.el.querySelector(".job-actions");
   wrap.innerHTML = "";
-  const add = (label, cls, fn) => {
+  const add = (label, cls, fn, opts = {}) => {
     const b = document.createElement("button");
     b.textContent = label;
     if (cls) b.className = cls;
+    if (opts.disabled) b.disabled = true;
+    if (opts.title) b.title = opts.title;
     b.addEventListener("click", fn);
     wrap.appendChild(b);
+    return b;
   };
   const d = rec.data;
+  if (d.kind === "translate") {
+    renderTranslateActions(d, add);
+    return;
+  }
   if (d.state === "running" || d.state === "queued") {
     add("取消", "danger", () => bridge.cancel(d.jobId));
   } else if (d.state === "done") {
-    add("在 Obsidian 打开", "primary", () => bridge.openInObsidian(d.jobId));
+    add("阅读笔记", "primary", () => openNoteFromShell({ jobId: d.jobId }), { title: "在 PaperReader 中阅读这篇笔记" });
+    add("Obsidian", "", () => openJobInObsidian(d.jobId), { title: "在 Obsidian 中打开这篇笔记" });
     add("文件夹", "", () => bridge.openFolder(d.jobId));
   } else if (d.state === "error") {
     add("重试", "primary", () => {
@@ -1448,11 +2288,18 @@ function upsertJob(evt) {
   el.querySelector(".job-phase").textContent =
     d.label || { queued: "排队中", running: "读取中", done: "已生成", error: "失败", canceled: "已取消" }[d.state] || "";
 
-  const pct = d.state === "done" ? 100 : d.state === "queued" ? 4 : PHASE_PCT[d.phase];
+  const translating = d.kind === "translate";
+  const pct = d.state === "done"
+    ? 100
+    : d.state === "queued"
+      ? 4
+      : translating
+        ? (Number.isFinite(d.percent) ? d.percent : null)
+        : PHASE_PCT[d.phase];
   if (pct != null) el.querySelector(".job-bar > i").style.width = pct + "%";
 
   const detailEl = el.querySelector(".job-detail");
-  if (d.detail && (d.state === "running" || d.state === "queued")) {
+  if (!translating && d.detail && (d.state === "running" || d.state === "queued")) {
     detailEl.style.display = "";
     detailEl.textContent = d.detail;
   } else if (d.state === "error") {
@@ -1485,7 +2332,10 @@ setInterval(() => {
     const d = rec.data;
     const elapsedEl = rec.el.querySelector(".job-elapsed");
     if (d.state === "running" || d.state === "queued") {
-      elapsedEl.textContent = fmtElapsed(now - (d.startedAt || now));
+      // Translation jobs report run time (durationMs excludes the queue wait),
+      // so a running row counts from when it left the queue.
+      const since = d.kind === "translate" && d.state === "running" && d.runStartedAt ? d.runStartedAt : d.startedAt;
+      elapsedEl.textContent = fmtElapsed(now - (since || now));
     }
   });
 }, 1000);
@@ -1496,6 +2346,10 @@ async function restoreJobs() {
     const jobs = await bridge.listJobs();
     (jobs || []).forEach((j) => upsertJob({ ...j, jobId: j.id }));
   } catch {}
+  try {
+    const translations = bridge.translateList ? await bridge.translateList() : [];
+    (translations || []).forEach((j) => upsertJob(j));
+  } catch {}
 }
 
 if (bridge && bridge.onProgress) {
@@ -1503,6 +2357,59 @@ if (bridge && bridge.onProgress) {
     upsertJob(evt);
     relayToFrame(evt);
     applySearchProgress(evt);
+    if (evt && evt.state === "done") onReadJobDone(evt);
+  });
+}
+
+// Translation progress: sidebar + the report's 翻译 buttons. Reports match by
+// paper (baseId), so the button reflects the job from any report; only
+// per-paper state is relayed, never output tokens or error details.
+function postTranslateView(baseId, view) {
+  try {
+    const w = frame.contentWindow;
+    if (!w || !baseId) return;
+    w.postMessage(
+      {
+        channel: REPORT_RPC_CHANNEL,
+        type: "event",
+        event: "translate-progress",
+        payload: { ...view, baseId },
+      },
+      "*"
+    );
+  } catch {}
+}
+
+function relayTranslateToFrame(evt) {
+  const baseId = cleanBaseArxivId(evt && evt.baseId);
+  if (baseId) postTranslateView(baseId, translationJobView(evt));
+}
+
+if (bridge && bridge.onTranslateProgress) {
+  bridge.onTranslateProgress((evt) => {
+    if (!evt || evt.kind !== "translate") return;
+    const baseId = cleanBaseArxivId(evt.baseId);
+    if (evt.state === "done" && baseId) translatedBaseIds.add(baseId);
+    // A managed Zotero item of this paper gets (or replaces) its translation copy.
+    if (evt.state === "done" && baseId) triggerZoteroTranslation(baseId, "translation-done");
+    upsertJob(evt);
+    if (evt.state === "canceled" || evt.state === "error" || evt.state === "done") {
+      // A failed or canceled re-run must not hide an existing translation, and
+      // older rows of this paper switch from 重试 to 打开译文.
+      refreshTranslationCards(baseId, evt);
+    } else {
+      relayTranslateToFrame(evt);
+    }
+    if (evt.state === "done") {
+      const missing = untranslatedCount(evt.untranslated);
+      if (missing) {
+        showShellToast(`译文已生成，但有 ${missing} 段未能翻译（保留英文）；可在右侧「阅读任务」点「补译」`, "info");
+      } else {
+        showShellToast(`译文已生成：${(evt.title || evt.arxivId || "").slice(0, 60)}`, "success");
+      }
+    } else if (evt.state === "error") {
+      showShellToast(`翻译失败：${(evt.errorText || "").slice(0, 120)}`, "error");
+    }
   });
 }
 
@@ -1519,6 +2426,7 @@ function startApp() {
 if (bridge && typeof bridge.onZoteroCredentialsChanged === "function") {
   bridge.onZoteroCredentialsChanged(async (status) => {
     const configured = await reloadZoteroCredentials();
+    if (configured) scheduleZoteroReconcile();
     if (select.value) setReport(select.value);
     updateReadZoteroBtn();
     if (indexState === "ready") renderSearch();
@@ -1531,10 +2439,40 @@ if (bridge && typeof bridge.onZoteroCredentialsChanged === "function") {
   });
 }
 
+// Translation copies that never reached Zotero (the app was closed, or every
+// automatic retry failed): check the last two weeks' translations once, in the
+// background, a little after startup. Silent unless a paper keeps failing.
+let zoteroReconcileTimer = null;
+function scheduleZoteroReconcile(delayMs = 30_000) {
+  if (!zoteroTranslationSync || typeof zoteroTranslationSync.reconcile !== "function") return;
+  if (!bridge || typeof bridge.translateRecent !== "function") return;
+  clearTimeout(zoteroReconcileTimer);
+  zoteroReconcileTimer = setTimeout(async () => {
+    if (!getZoteroSaver()) return;
+    let ids = [];
+    try {
+      ids = await bridge.translateRecent();
+    } catch {}
+    if (!Array.isArray(ids) || !ids.length) return;
+    try {
+      const summary = await zoteroTranslationSync.reconcile(ids);
+      if (summary && (summary.done || summary.failed || summary.retrying || summary.unavailable || summary.outdated)) {
+        logDiag("zotero.reconcile", {
+          message: `checked ${summary.eligible}, attached ${summary.done}, retrying ${summary.retrying}, failed ${summary.failed}, outdated ${summary.outdated || 0}, Zotero unavailable for ${summary.unavailable || 0}`,
+        });
+      }
+    } catch (error) {
+      logDiag("zotero.reconcile.failed", { message: error && error.message });
+    }
+  }, delayMs);
+}
+
 (async function bootstrapApp() {
   const configured = await reloadZoteroCredentials();
   startApp();
   if (!configured) {
     showShellToast("Zotero 尚未配置；需要时可在设置中粘贴自己的 API key", "info");
+  } else {
+    scheduleZoteroReconcile();
   }
 })();

@@ -16,6 +16,11 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const PDF_CONTENT_TYPE = /^application\/pdf(?:\s*;|\s*$)/i;
 const MODERN_ID = /^\d{4}\.\d{4,5}(?:v[1-9]\d*)?$/i;
 const OLD_ID = /^[a-z][a-z0-9.-]*\/\d{7}(?:v[1-9]\d*)?$/i;
+// A translation copy is named after the versioned arXiv id (with "/" already
+// flattened to "_") plus ".zh.pdf". ".zh" is outside the arXiv id grammar, so
+// this can never be the filename of an original.
+const TRANSLATION_FILENAME = /^(?:\d{4}\.\d{4,5}|[a-z][a-z0-9.-]*_\d{7})(?:v[1-9]\d*)?\.zh\.pdf$/i;
+const LOCAL_COPY_CHUNK_BYTES = 1024 * 1024;
 // A stalled transfer (no bytes for this long) is aborted and, when the caller
 // allows retries, started again; a slow but steady download is never cut off.
 const DEFAULT_IDLE_TIMEOUT_MS = 60 * 1000;
@@ -708,6 +713,183 @@ async function saveArxivPdf(options = {}) {
   }
 }
 
+// Open a local PDF for copying. lstat runs first so a symlink (or a Windows
+// junction) is refused without being followed. O_NOFOLLOW does not exist on
+// Windows, so the opened handle must also prove that it is the very file
+// lstat saw: a path swapped in between is reported instead of being copied.
+// File ids exceed 2^53 on NTFS, hence the exact BigInt comparison.
+async function openLocalSource(sourcePath, maxBytes) {
+  if (typeof sourcePath !== "string" || !sourcePath || !path.isAbsolute(sourcePath)) {
+    fail("SOURCE_UNAVAILABLE", "The local PDF must be given as an absolute file path");
+  }
+  let before;
+  try {
+    before = await fsp.lstat(sourcePath, { bigint: true });
+  } catch (err) {
+    fail("SOURCE_UNAVAILABLE", "The local PDF is missing or cannot be inspected", err);
+  }
+  if (before.isSymbolicLink() || !before.isFile()) {
+    fail("SOURCE_UNAVAILABLE", "The local PDF is not a regular non-symlink file");
+  }
+
+  let handle;
+  try {
+    handle = await fsp.open(sourcePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  } catch (err) {
+    fail("SOURCE_UNAVAILABLE", "The local PDF cannot be opened", err);
+  }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (
+      !opened.isFile() ||
+      (before.ino !== 0n && opened.ino !== before.ino) ||
+      (before.dev !== 0n && opened.dev !== before.dev)
+    ) {
+      fail("SOURCE_CHANGED", "The local PDF was replaced while it was being opened");
+    }
+    if (opened.size > BigInt(maxBytes)) {
+      fail("TOO_LARGE", "The PDF exceeds the configured size limit");
+    }
+    return { handle, size: Number(opened.size) };
+  } catch (err) {
+    try {
+      await handle.close();
+    } catch {}
+    if (err instanceof ZoteroLinkedStoreError) throw err;
+    fail("SOURCE_UNAVAILABLE", "The local PDF cannot be inspected", err);
+  }
+}
+
+// Byte-for-byte copy of an opened source into a private temp, hashing and
+// checking the PDF header on the way. `size` is the length fstat reported:
+// reading more or fewer bytes means the file changed under the copy.
+async function copyLocalSourceToTemp({ source, size, tempPath }) {
+  const commitFailed = (err) =>
+    fail("COMMIT_FAILED", "Could not write the temporary copy of the local PDF", err);
+  let temp;
+  try {
+    try {
+      temp = await fsp.open(tempPath, "wx", 0o600);
+    } catch (err) {
+      commitFailed(err);
+    }
+    const hash = crypto.createHash("sha256");
+    const buffer = Buffer.allocUnsafe(LOCAL_COPY_CHUNK_BYTES);
+    const header = Buffer.from("%PDF-");
+    let bytes = 0;
+    let prefix = Buffer.alloc(0);
+    for (;;) {
+      let bytesRead;
+      try {
+        ({ bytesRead } = await source.read(buffer, 0, buffer.length, bytes));
+      } catch (err) {
+        fail("SOURCE_UNAVAILABLE", "The local PDF cannot be read", err);
+      }
+      if (!bytesRead) break;
+      if (bytes + bytesRead > size) {
+        fail("SOURCE_CHANGED", "The local PDF grew while it was being copied");
+      }
+      const chunk = buffer.subarray(0, bytesRead);
+      if (prefix.length < header.length) {
+        prefix = Buffer.concat([prefix, chunk.subarray(0, header.length - prefix.length)]);
+        if (prefix.length === header.length && !prefix.equals(header)) {
+          fail("SOURCE_NOT_PDF", "The local file does not have a PDF header");
+        }
+      }
+      try {
+        await writeAll(temp, chunk);
+      } catch (err) {
+        commitFailed(err);
+      }
+      hash.update(chunk);
+      bytes += bytesRead;
+    }
+    if (bytes !== size) {
+      fail("SOURCE_CHANGED", "The local PDF changed size while it was being copied");
+    }
+    if (!prefix.equals(header)) {
+      fail("SOURCE_NOT_PDF", "The local file does not have a PDF header");
+    }
+    try {
+      await temp.sync();
+      await temp.close();
+    } catch (err) {
+      commitFailed(err);
+    }
+    temp = null;
+    return { bytes, sha256: hash.digest("hex") };
+  } finally {
+    if (temp) {
+      try {
+        await temp.close();
+      } catch {}
+    }
+  }
+}
+
+// Store a finished local PDF (the Chinese translation kept in the App's own
+// translation store) next to the originals. The bytes are always copied
+// through a private temp and committed with the same no-overwrite rules as a
+// download: reuse identical bytes, fall back to a content-addressed name, or
+// stop. The source is never hard-linked into the root, so OneDrive's
+// placeholder conversion cannot reach back into the translation store.
+async function saveLocalPdf(options = {}) {
+  const { root, sourcePath, filename: rawFilename, maxBytes = DEFAULT_MAX_BYTES } = options;
+  const filename = validateSavedFilename(rawFilename);
+  if (!TRANSLATION_FILENAME.test(filename)) {
+    fail("INVALID_FILENAME", "A translation attachment must be named <arXiv id>.zh.pdf");
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 5) {
+    fail("INVALID_LIMIT", "The PDF size limit must be an integer of at least five bytes");
+  }
+
+  const realRoot = await resolveAttachmentRoot(root);
+  await sweepStaleTemps({ root: realRoot });
+  const tempName = `.paperreader-zotero-${process.pid}-${crypto.randomBytes(12).toString("hex")}.tmp`;
+  const tempPath = childPath(realRoot, tempName);
+
+  let source = null;
+  try {
+    const opened = await openLocalSource(sourcePath, maxBytes);
+    source = opened.handle;
+    const copied = await copyLocalSourceToTemp({ source, size: opened.size, tempPath });
+    // Release the translation store's file before the commit and before the
+    // caller's potentially long cloud-confirmation wait.
+    const finished = source;
+    source = null;
+    try {
+      await finished.close();
+    } catch {}
+    const placed = await placeDownloadedFile({
+      realRoot,
+      requestedFilename: filename,
+      tempPath,
+      ...copied,
+    });
+    return {
+      ok: true,
+      state: placed.state,
+      filename: placed.filename,
+      zoteroPath: `attachments:${placed.filename}`,
+      bytes: copied.bytes,
+      sha256: copied.sha256,
+    };
+  } finally {
+    if (source) {
+      try {
+        await source.close();
+      } catch {}
+    }
+    try {
+      await fsp.unlink(tempPath);
+    } catch (err) {
+      if (!err || err.code !== "ENOENT") {
+        // A stale private temp is safer than risking removal of anything else.
+      }
+    }
+  }
+}
+
 module.exports = {
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_MAX_BYTES,
@@ -716,6 +898,7 @@ module.exports = {
   ZoteroLinkedStoreError,
   parseArxivPdfUrl,
   saveArxivPdf,
+  saveLocalPdf,
   sweepStaleTemps,
   verifySavedPdf,
 };

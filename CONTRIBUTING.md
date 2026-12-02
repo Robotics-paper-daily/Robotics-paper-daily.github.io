@@ -7,8 +7,8 @@ desktop app. Contributions should preserve the trust boundary: the website is
 read-only, while credential access, filesystem writes, Zotero operations, and
 AI CLI launches are controlled by the trusted application layer.
 
-PaperReader v0.3.1 is available for macOS 12+ (Apple Silicon and Intel) and
-Windows 10/11 (x64). The [GitHub Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.3.1)
+PaperReader v0.4.0 is available for macOS 12+ (Apple Silicon and Intel) and
+Windows 10/11 (x64). The [GitHub Release](https://github.com/Robotics-paper-daily/Robotics-paper-daily.github.io/releases/tag/v0.4.0)
 contains two DMGs, a Windows Setup installer, and `SHA256SUMS.txt`. See the
 [Windows roadmap](docs/WINDOWS_ROADMAP.md) for implementation details and
 outstanding platform validation.
