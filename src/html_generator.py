@@ -5,7 +5,8 @@ import tempfile
 from datetime import date, datetime, timezone
 from jinja2 import Environment, FileSystemLoader
 
-from config import SCORE_THRESHOLD
+import config
+from ranking import select_headline_papers
 
 
 def generate_html_from_json(json_file_path: str, template_dir: str, template_name: str, output_dir: str):
@@ -23,14 +24,11 @@ def generate_html_from_json(json_file_path: str, template_dir: str, template_nam
     env = Environment(loader=FileSystemLoader(template_dir))
     template = env.get_template(template_name)
 
-    score_threshold = SCORE_THRESHOLD
-
-    def to_score(paper: dict) -> float:
-        try:
-            score = paper.get('overall_priority_score', 0)
-            return float(score) if score is not None else 0.0
-        except (TypeError, ValueError):
-            return 0.0
+    score_threshold = getattr(config, 'SCORE_THRESHOLD', 7.0)
+    max_headline_papers = getattr(config, 'MAX_HEADLINE_PAPERS', None)
+    max_headline_per_topic = getattr(config, 'MAX_HEADLINE_PER_TOPIC', None)
+    max_headline_other = getattr(config, 'MAX_HEADLINE_OTHER', 2)
+    bypass_topic_cap_score = getattr(config, 'BYPASS_TOPIC_CAP_SCORE', 9.0)
 
     def is_stage1_selected(paper: dict) -> bool:
         if "stage1_selected" in paper:
@@ -42,17 +40,22 @@ def generate_html_from_json(json_file_path: str, template_dir: str, template_nam
 
     selected_papers = [paper for paper in papers if is_stage1_selected(paper)]
     stage1_rejected_papers = [paper for paper in papers if not is_stage1_selected(paper)]
-    selected_papers.sort(key=to_score, reverse=True)
 
-    display_papers = [paper for paper in selected_papers if to_score(paper) >= score_threshold]
-    filtered_papers = [paper for paper in selected_papers if to_score(paper) < score_threshold]
+    display_papers, filtered_papers = select_headline_papers(
+        selected_papers,
+        score_threshold=score_threshold,
+        max_papers=max_headline_papers,
+        max_per_topic=max_headline_per_topic,
+        max_other=max_headline_other,
+        bypass_topic_cap_score=bypass_topic_cap_score,
+    )
     logging.info(
-        "页面展示统计：一级入选 %s 篇，主栏 %s（overall>=%.1f），低分子栏 %s（overall<%.1f），一级未入选 %s。",
+        "页面展示统计：一级入选 %s 篇，主栏精选 %s（overall>=%.1f，上限 %s），次栏 %s，一级未入选 %s。",
         len(selected_papers),
         len(display_papers),
         score_threshold,
+        max_headline_papers if max_headline_papers else "不限",
         len(filtered_papers),
-        score_threshold,
         len(stage1_rejected_papers),
     )
 
@@ -62,13 +65,13 @@ def generate_html_from_json(json_file_path: str, template_dir: str, template_nam
         date_str = filename.split('.')[0]
         report_date = date.fromisoformat(date_str)
         formatted_date = report_date.strftime("%Y_%m_%d")
-        page_title = f"ArXiv Robotics Papers (RL/VLM/World Models/LLMs/VLA/VLN) - {report_date.strftime('%B %d, %Y')}"
+        page_title = f"Daily AI & World Model Papers - {report_date.strftime('%B %d, %Y')}"
     except (IndexError, ValueError):
         logging.warning(f"Could not extract date from filename {filename}. Using default.")
         today = date.today()
         report_date = today
         formatted_date = today.strftime("%Y_%m_%d")
-        page_title = f"ArXiv Robotics Papers (RL/VLM/World Models/LLMs/VLA/VLN) - {today.strftime('%B %d, %Y')}"
+        page_title = f"Daily AI & World Model Papers - {today.strftime('%B %d, %Y')}"
 
 
     generation_time = datetime.now(timezone.utc)
@@ -80,6 +83,7 @@ def generate_html_from_json(json_file_path: str, template_dir: str, template_nam
         report_date=report_date,
         generation_time=generation_time,
         score_threshold=score_threshold,
+        max_headline_papers=max_headline_papers,
     )
 
     output_filename = f"{formatted_date}.html"

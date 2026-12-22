@@ -16,8 +16,8 @@ def rating(**overrides):
     result = {
         "tldr": "English summary",
         "tldr_zh": "Translated summary",
-        "topic": "VLA",
-        "keywords": ["robotics"],
+        "topic": "WorldModel",
+        "keywords": ["world-model"],
         "relevance_score": 9,
         "novelty_claim_score": 8,
         "clarity_score": 8,
@@ -44,12 +44,12 @@ class RatingRecoveryTests(unittest.TestCase):
 
     def test_topic_normalization_only_accepts_enum_format_variations(self):
         variants = {
-            " vla ": "VLA",
-            "World Model": "WorldModel",
-            "Autonomous-Driving": "AutonomousDriving",
-            "humanoid_embodied": "HumanoidEmbodied",
-            "perception 3D": "Perception3D",
-            "RL\tRobot": "RLRobot",
+            " world model ": "WorldModel",
+            "Agent-Harness": "AgentHarness",
+            "post_training_rl": "PostTrainingRL",
+            "memory continual": "MemoryContinual",
+            "Foundation-Arch": "FoundationArch",
+            "AI\tInfra": "AIInfra",
             "Other": "Other",
         }
         for supplied, expected in variants.items():
@@ -64,7 +64,7 @@ class RatingRecoveryTests(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_validator_does_not_guess_semantic_aliases_or_accept_invalid_topics(self):
-        for supplied in ("Navigation", "Vision Language Action", "VLA/WorldModel", "", " \t", None, [], {}, 1):
+        for supplied in ("VLA", "AutonomousDriving", "Navigation", "Vision Language Action", "VLA/WorldModel", "", " \t", None, [], {}, 1):
             with self.subTest(topic=supplied):
                 self.assertIsNone(self.filter._canonical_topic(supplied))
                 self.assertIn("invalid:topic", self.filter._rating_validation_errors(rating(topic=supplied)))
@@ -195,6 +195,68 @@ class RatingRecoveryTests(unittest.TestCase):
         self.assertNotIn(self.filter.DEEPSEEK_API_KEY, "\n".join(logs.output))
         for invocation in call.call_args_list:
             self.assertNotIn(secret, invocation.args[0])
+
+    def test_stage1_focuses_on_world_models_agents_infra_and_excludes_vla_driving_vln(self):
+        cases = [
+            # In-scope core lines (including abstract contrast against VLA & TTS acronym)
+            (True, "Native-RUA: Learning to Use Robots Beyond Action Policies", "Unlike VLA policies, our Robot-Use Agent leverages a unified agentic harness.", ["cs.RO"]),
+            (True, "Gae-WAM: Geometric Action Effects for World Action Models", "Unlike existing VLA models, our world action model predicts latent dynamics.", ["cs.RO", "cs.AI"]),
+            (True, "TTS-Route: Query-Adaptive Test-Time Scaling Graphs", "We propose TTS routing for test-time scaling of large reasoning models.", ["cs.CL"]),
+            (True, "StreamKV: Disaggregated Serving and KV Cache Scheduling", "We accelerate LLM inference with disaggregated prefill-decode and Triton kernels.", ["cs.DC"]),
+            # Explicitly excluded lines
+            (False, "FastVLA: Token Pruning for Vision-Language-Action Policies", "Speeding up robotic pick-and-place with a VLA policy.", ["cs.RO"]),
+            (False, "End-to-End Driving World Model on nuScenes", "A driving world model for closed-loop autonomous driving.", ["cs.CV"]),
+            (False, "FedHVLN: Federated Vision-Language Navigation", "Improving VLN agents in indoor environments.", ["cs.RO"]),
+            (False, "Robust Gripper Control for Pick-and-Place", "A compliant gripper controller for robotic assembly.", ["cs.RO"]),
+        ]
+        papers = [
+            {"title": title, "summary": summary, "categories": categories}
+            for _, title, summary, categories in cases
+        ]
+        selected, rejected = self.filter.prefilter_papers_by_keywords(papers)
+        selected_titles = {p["title"] for p in selected}
+        for expected, title, _, _ in cases:
+            with self.subTest(title=title):
+                self.assertEqual(title in selected_titles, expected)
+
+    def test_stage1_deduplicates_repeated_tier1_noise(self):
+        repeated_noise = {
+            "title": "A Workbench for Multilingual NLP",
+            "summary": "Our verifier checks strings. This verifier runs locally. The verifier logs text.",
+            "categories": ["cs.CL"],
+        }
+        generic_fm = {
+            "title": "A Foundation Model for Small-Molecule Mass Spectra",
+            "summary": "We pretrain a foundation model on spectra with pretraining objectives.",
+            "categories": ["cs.LG"],
+        }
+        selected, _ = self.filter.prefilter_papers_by_keywords([repeated_noise, generic_fm])
+        self.assertEqual(selected, [])
+
+    def test_translate_summaries_respects_headline_cap(self):
+        papers = [
+            {
+                "title": f"Paper-{i}",
+                "summary": f"Abstract {i}",
+                "topic": "AIInfra" if i % 2 == 0 else "WorldModel",
+                "overall_priority_score": 8,
+                "potential_impact_score": 9 if i < 2 else 7,
+                "novelty_claim_score": 8,
+                "relevance_score": 9,
+            }
+            for i in range(5)
+        ]
+        with mock.patch.object(self.filter, "call_llm_api", return_value="中文摘要") as call:
+            result = self.filter.translate_summaries(
+                papers,
+                min_overall_score=7.0,
+                max_papers=2,
+                max_per_topic=2,
+            )
+        self.assertEqual(len(result), 5)
+        self.assertEqual(call.call_count, 2)
+        translated = [p["title"] for p in result if p.get("summary_zh")]
+        self.assertEqual(translated, ["Paper-0", "Paper-1"])
 
 
 if __name__ == "__main__":

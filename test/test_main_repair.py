@@ -33,6 +33,7 @@ def load_main_module():
     html_generator.generate_html_from_json = mock.Mock()
 
     config = types.ModuleType("config")
+    config.ARXIV_CATEGORIES = ("cs.AI", "cs.LG", "cs.CL", "cs.RO", "cs.CV", "cs.DC")
     config.TRANSLATION_MIN_SCORE = 7
 
     search_index = types.ModuleType("search_index")
@@ -228,7 +229,10 @@ class ReportRepairTests(unittest.TestCase):
 
         report = self.json_dir / "2026-08-29.json"
         self.assertEqual(json.loads(report.read_text(encoding="utf-8")), [])
-        self.assertEqual(self.main.fetch_cv_papers.call_count, 4)
+        self.assertEqual(
+            self.main.fetch_cv_papers.call_count,
+            len(self.main.ARXIV_CATEGORIES),
+        )
         self.main.filter_and_rate_papers.assert_not_called()
 
     def test_atomic_json_replace_failure_preserves_old_file_and_cleans_temp(self):

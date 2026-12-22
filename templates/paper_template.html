@@ -136,10 +136,13 @@
         }
 
         .paper-authors {
-            font-size: 0.75rem; /* Tailwind text-xs */
-            color: var(--text-muted-color);
-            margin-top: 1rem; /* Tailwind mt-4 */
-            font-style: italic;
+            font-size: 0.92rem;
+            color: #334155;
+            margin-top: 1rem;
+            padding-top: 0.72rem;
+            border-top: 1px solid rgba(226, 232, 240, 0.75);
+            line-height: 1.68;
+            font-style: normal;
         }
 
         .header {
@@ -315,11 +318,13 @@
             color: #6B1F8F;
             border: 1px solid rgba(123, 44, 159, 0.3);
         }
+        .topic-agentharness,
         .topic-autonomousdriving {
             background: rgba(37, 99, 235, 0.12);
             color: #1d4ed8;
             border: 1px solid rgba(37, 99, 235, 0.3);
         }
+        .topic-posttrainingrl,
         .topic-manipulation,
         .topic-locomotion,
         .topic-humanoidembodied {
@@ -327,11 +332,22 @@
             color: #047857;
             border: 1px solid rgba(16, 185, 129, 0.3);
         }
+        .topic-aiinfra,
         .topic-vln,
         .topic-rlrobot {
             background: rgba(245, 158, 11, 0.14);
             color: #b45309;
             border: 1px solid rgba(245, 158, 11, 0.32);
+        }
+        .topic-memorycontinual {
+            background: rgba(236, 72, 153, 0.12);
+            color: #be185d;
+            border: 1px solid rgba(236, 72, 153, 0.3);
+        }
+        .topic-foundationarch {
+            background: rgba(14, 165, 233, 0.12);
+            color: #0369a1;
+            border: 1px solid rgba(14, 165, 233, 0.3);
         }
         .topic-perception3d,
         .topic-other {
@@ -522,8 +538,8 @@
         class="header"
         data-motion-element
     >
-        <h1>Robotics Daily Papers</h1>
-        <p>Daily papers related to Robotics, Reinforcement Learning, Vision-Language Models, World Models, LLMs, VLA, and VLN</p>
+        <h1>Daily AI &amp; World Model Papers</h1>
+        <p>World Models &amp; WAM/JEPA · Agent Harnesses &amp; RUA/CUA · Post-Training RL · Memory &amp; Continual Learning · Foundation Arch · AI Infra</p>
         <p>{{ report_date.strftime('%B %d, %Y') }}</p>
         <div class="line-graphic mt-4 mb-8 mx-auto w-1/4"></div> <!-- Added line graphic -->
     </motion.div>
@@ -650,7 +666,11 @@
     </div>
 
     <section class="filtered-section">
+        {% if max_headline_papers %}
+        <h2 class="filtered-title">一级过滤已入选但未进入主栏精选（overall &lt; {{ score_threshold }} 或超出每日 Top {{ max_headline_papers }}）</h2>
+        {% else %}
         <h2 class="filtered-title">一级过滤已入选但评分较低（overall &lt; {{ score_threshold }}）</h2>
+        {% endif %}
         <div class="filtered-grid">
             {% for paper in filtered_papers %}
             <div class="filtered-item">
@@ -690,7 +710,7 @@
             </div>
             {% else %}
             <div class="filtered-item">
-                <p>没有 overall 低于 {{ score_threshold }} 的论文。</p>
+                <p>没有未进入主栏精选的已评分论文。</p>
             </div>
             {% endfor %}
         </div>

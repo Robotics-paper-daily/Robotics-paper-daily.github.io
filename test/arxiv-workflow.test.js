@@ -189,4 +189,9 @@ test("workflow saves failed-run progress, uses three daily opportunities and pub
   assert.match(workflow, /retention-days: 14/);
   assert.doesNotMatch(workflow, /git add -A -- daily_json\//);
   assert.doesNotMatch(workflow, /actions\/cache/);
+  assert.match(workflow, /refresh_days:/);
+  assert.match(workflow, /INPUT_REFRESH_DAYS:/);
+  const fetchRun = workflow.match(/id: fetch[\s\S]*?run:\s*\|\r?\n((?:[ \t]+.*\r?\n)+)/);
+  assert.ok(fetchRun, "expected fetch run block");
+  assert.doesNotMatch(fetchRun[1], /\$\{\{\s*inputs\./);
 });

@@ -17,7 +17,7 @@ from test_scraper import load_scraper_module
 
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
-CATEGORIES = ["cs.RO", "cs.AI", "cs.CV", "cs.LG"]
+CATEGORIES = ["cs.AI", "cs.LG", "cs.CL", "cs.RO", "cs.CV", "cs.DC"]
 
 
 def load_source(name, filename):
@@ -38,6 +38,7 @@ def load_pipeline():
     html_generator = types.ModuleType("html_generator")
     html_generator.generate_html_from_json = mock.Mock()
     config = types.ModuleType("config")
+    config.ARXIV_CATEGORIES = tuple(CATEGORIES)
     config.TRANSLATION_MIN_SCORE = 7
     with mock.patch.dict(sys.modules, {
         "scraper": scraper,
@@ -102,7 +103,7 @@ class PipelineRecoveryTests(unittest.TestCase):
     @staticmethod
     def rate(papers):
         for paper in papers:
-            paper.update(ai_processed=True, overall_priority_score=8, topic="VLA")
+            paper.update(ai_processed=True, overall_priority_score=8, topic="WorldModel")
         return papers
 
     @staticmethod
@@ -132,7 +133,7 @@ class PipelineRecoveryTests(unittest.TestCase):
         retry_at = self.now + timedelta(hours=2)
 
         def limited_fetch(*, category, specified_date, **_):
-            if category == "cs.AI":
+            if category == "cs.LG":
                 raise self.scraper.ArxivDeferred("HTTP 429", retry_at)
             return self.fetch(category=category, specified_date=specified_date)
 
@@ -143,10 +144,10 @@ class PipelineRecoveryTests(unittest.TestCase):
         self.assert_no_report()
         self.assertEqual(
             [call.kwargs["category"] for call in self.main.fetch_cv_papers.call_args_list],
-            ["cs.RO", "cs.AI"],
+            ["cs.AI", "cs.LG"],
         )
         snapshot = self.state().load_snapshot(
-            self.day, "cs.RO", self.scraper.build_query("cs.RO", self.day),
+            self.day, "cs.AI", self.scraper.build_query("cs.AI", self.day),
         )
         self.assertEqual(len(snapshot), 1)
         self.assertEqual(self.state().pending_dates(), [self.day])
@@ -165,10 +166,10 @@ class PipelineRecoveryTests(unittest.TestCase):
         self.assertEqual(third["completed_dates"], [self.day.isoformat()])
         self.assertEqual(
             [call.kwargs["category"] for call in self.main.fetch_cv_papers.call_args_list],
-            ["cs.AI", "cs.CV", "cs.LG"],
+            ["cs.LG", "cs.CL", "cs.RO", "cs.CV", "cs.DC"],
         )
         report = json.loads((self.json_dir / f"{self.day}.json").read_text())
-        self.assertEqual(len(report), 4)
+        self.assertEqual(len(report), len(CATEGORIES))
         self.assertTrue(all(paper["ai_processed"] for paper in report))
         # Keep recovery priority until a later checkout confirms the formal report.
         self.assertEqual(self.state().pending_dates(), [self.day])
@@ -186,7 +187,7 @@ class PipelineRecoveryTests(unittest.TestCase):
         first = self.run_pipeline()
         self.assertEqual(first["exit_code"], 1)
         self.assertFalse(first["publish_ready"])
-        self.assertEqual(self.main.fetch_cv_papers.call_count, 4)
+        self.assertEqual(self.main.fetch_cv_papers.call_count, len(CATEGORIES))
         self.assert_no_report()
 
         self.main.fetch_cv_papers.reset_mock()
@@ -198,7 +199,7 @@ class PipelineRecoveryTests(unittest.TestCase):
 
     def test_completed_pending_day_is_publishable_when_target_is_rate_limited(self):
         earlier = self.day - timedelta(days=1)
-        self.state().defer(earlier, "cs.RO", self.now - timedelta(seconds=1), "previous 429")
+        self.state().defer(earlier, "cs.AI", self.now - timedelta(seconds=1), "previous 429")
 
         def fetch_until_target(*, category, specified_date, **_):
             if specified_date == self.day:
@@ -212,10 +213,10 @@ class PipelineRecoveryTests(unittest.TestCase):
         self.assertEqual(result["completed_dates"], [earlier.isoformat()])
         self.assertEqual([task["date"] for task in result["deferred_dates"]], [self.day.isoformat()])
         self.assert_no_report()
-        self.assertEqual(self.main.fetch_cv_papers.call_count, 5)
+        self.assertEqual(self.main.fetch_cv_papers.call_count, len(CATEGORIES) + 1)
         self.assertEqual(
             [call.kwargs["specified_date"] for call in self.main.fetch_cv_papers.call_args_list],
-            [earlier] * 4 + [self.day],
+            [earlier] * len(CATEGORIES) + [self.day],
         )
         paths = result["publish_paths"]
         self.assertIn(f"daily_json/{earlier}.json", paths)
@@ -339,7 +340,7 @@ class PipelineRecoveryTests(unittest.TestCase):
         result = self.run_pipeline()
         self.assertEqual(result["exit_code"], 0)
         self.assertTrue(result["publish_ready"])
-        self.assertEqual(self.main.fetch_cv_papers.call_count, 4)
+        self.assertEqual(self.main.fetch_cv_papers.call_count, len(CATEGORIES))
         self.main.filter_and_rate_papers.assert_not_called()
         self.assertEqual(json.loads((self.json_dir / f"{self.day}.json").read_text()), [])
 
@@ -349,7 +350,57 @@ class PipelineRecoveryTests(unittest.TestCase):
         self.state().save_snapshot(self.day, "cs.RO", "old query", [self.paper(self.day, "cs.RO")])
         result = self.run_pipeline()
         self.assertEqual(result["exit_code"], 0)
-        self.assertEqual(self.main.fetch_cv_papers.call_count, 4)
+        self.assertEqual(self.main.fetch_cv_papers.call_count, len(CATEGORIES))
+
+    def test_refresh_days_overwrites_existing_reports_reuses_snapshots_and_invalidates_old_rubric(self):
+        older = self.day - timedelta(days=1)
+        # First generate both days cleanly under rubric "rubric-v1"
+        self.main._filter_module.get_ai_rubric_fingerprint = lambda: "rubric-v1"
+        first_older = self.run_pipeline(day=older)
+        first_day = self.run_pipeline(day=self.day)
+        self.assertEqual(first_older["exit_code"], 0)
+        self.assertEqual(first_day["exit_code"], 0)
+
+        # Normal run skips completed reports
+        self.main.fetch_cv_papers.reset_mock()
+        self.main.filter_and_rate_papers.reset_mock()
+        skipped = self.run_pipeline(day=self.day, backfill=True)
+        self.assertEqual(skipped["completed_dates"], [])
+        self.main.fetch_cv_papers.assert_not_called()
+        self.main.filter_and_rate_papers.assert_not_called()
+
+        # Switch rubric to "rubric-v2" and force refresh last 2 days without deleting files
+        self.main._filter_module.get_ai_rubric_fingerprint = lambda: "rubric-v2"
+        refreshed = self.run_pipeline(day=self.day, backfill=True, refresh_days=2)
+        self.assertEqual(refreshed["exit_code"], 0)
+        self.assertTrue(refreshed["publish_ready"])
+        # Newest date refreshed first
+        self.assertEqual(refreshed["completed_dates"], [self.day.isoformat(), older.isoformat()])
+        # Raw snapshots reused -> 0 arXiv refetches; stale rubric-v1 ai_progress ignored -> both days re-rated
+        self.main.fetch_cv_papers.assert_not_called()
+        self.assertEqual(self.main.filter_and_rate_papers.call_count, 2)
+
+        # Re-running refresh_days=2 under the SAME rubric-v2 reuses both snapshots and ai_progress (0 LLM calls)
+        self.main.filter_and_rate_papers.reset_mock()
+        idempotent = self.run_pipeline(day=self.day, backfill=True, refresh_days=2)
+        self.assertEqual(idempotent["exit_code"], 0)
+        self.main.fetch_cv_papers.assert_not_called()
+        self.main.filter_and_rate_papers.assert_not_called()
+
+    def test_forced_refresh_failure_preserves_existing_report(self):
+        self.assertEqual(self.run_pipeline(day=self.day)["exit_code"], 0)
+        json_path = self.json_dir / f"{self.day}.json"
+        html_path = self.html_dir / f"{self.day:%Y_%m_%d}.html"
+        old_json = json_path.read_bytes()
+        old_html = html_path.read_bytes()
+
+        self.main._filter_module.get_ai_rubric_fingerprint = lambda: "rubric-broken"
+        self.main.filter_and_rate_papers.side_effect = RuntimeError("llm down")
+        failed = self.run_pipeline(day=self.day, refresh_days=1)
+        self.assertEqual(failed["exit_code"], 1)
+        self.assertFalse(failed["publish_ready"])
+        self.assertEqual(json_path.read_bytes(), old_json)
+        self.assertEqual(html_path.read_bytes(), old_html)
 
 
 if __name__ == "__main__":

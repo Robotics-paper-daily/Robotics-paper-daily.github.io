@@ -201,8 +201,8 @@ class FilterAPIFailureContractTests(unittest.TestCase):
         invalid = {
             "tldr": "Summary",
             "tldr_zh": "摘要",
-            "topic": "VLA",
-            "keywords": ["robotics", None, {}],
+            "topic": "WorldModel",
+            "keywords": ["world-model", None, {}],
             "relevance_score": 9,
             "novelty_claim_score": 8,
             "clarity_score": 8,
@@ -222,8 +222,8 @@ class FilterAPIFailureContractTests(unittest.TestCase):
         valid = {
             "tldr": "Summary",
             "tldr_zh": "摘要",
-            "topic": "VLA",
-            "keywords": ["robotics"],
+            "topic": "WorldModel",
+            "keywords": ["world-model"],
             "relevance_score": 9,
             "novelty_claim_score": 8,
             "clarity_score": 8,

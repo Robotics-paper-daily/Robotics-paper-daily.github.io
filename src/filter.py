@@ -1,5 +1,6 @@
 import os
 import re
+import hashlib
 import random
 import requests
 import time
@@ -13,13 +14,19 @@ from config import (
     TIER1_KEYWORDS, TIER1_TOKENS,
     TIER2_KEYWORDS, TIER2_TOKENS,
     TIER3_KEYWORDS, TIER3_TOKENS,
+    TIER3_TITLE_KEYWORDS, TIER3_TITLE_TOKENS,
     TIER0_WEIGHT, TIER1_WEIGHT, TIER2_WEIGHT, TIER3_WEIGHT,
     TIER0_CAP, TIER1_CAP, TIER2_CAP,
     TITLE_MULTIPLIER, CATEGORY_BONUS,
     STAGE1_PASS_THRESHOLD,
     TOPICS,
     TRANSLATION_MIN_SCORE,
+    MAX_HEADLINE_PAPERS,
+    MAX_HEADLINE_PER_TOPIC,
+    MAX_HEADLINE_OTHER,
+    BYPASS_TOPIC_CAP_SCORE,
 )
+from ranking import select_headline_papers
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -123,12 +130,36 @@ _TIER0_PATTERN = _build_pattern(TIER0_KEYWORDS, TIER0_TOKENS)
 _TIER1_PATTERN = _build_pattern(TIER1_KEYWORDS, TIER1_TOKENS)
 _TIER2_PATTERN = _build_pattern(TIER2_KEYWORDS, TIER2_TOKENS)
 _TIER3_PATTERN = _build_pattern(TIER3_KEYWORDS, TIER3_TOKENS)
+_TIER3_TITLE_PATTERN = _build_pattern(TIER3_TITLE_KEYWORDS, TIER3_TITLE_TOKENS)
 
 
 def _find_hits(pattern: Optional[re.Pattern], text: str) -> list[str]:
     if pattern is None or not text:
         return []
     return pattern.findall(text)
+
+
+def _dedup_hits(hits: list[str]) -> list[str]:
+    """Keep at most one hit per canonical term inside a single text field.
+
+    Prevents repeating one generic phrase (e.g. ``verifier`` 3x in an abstract)
+    from stacking into a high Stage-1 score on its own.
+    """
+    seen: set[str] = set()
+    unique: list[str] = []
+    for hit in hits:
+        if hit.endswith("ies") and len(hit) > 4:
+            key = hit[:-3] + "y"
+        elif hit.endswith("es") and len(hit) > 4 and hit[:-2].endswith(("s", "x", "z", "ch", "sh")):
+            key = hit[:-2]
+        elif hit.endswith("s") and len(hit) > 3:
+            key = hit[:-1]
+        else:
+            key = hit
+        if key not in seen:
+            seen.add(key)
+            unique.append(hit)
+    return unique
 
 
 def _tier_subscore(title_hits: list[str], summary_hits: list[str], weight: int, cap: int) -> int:
@@ -145,13 +176,17 @@ def compute_stage1_score(paper: dict) -> tuple[int, list[str], dict, bool]:
     summary_norm = _normalize(paper.get("summary", ""))
     categories = [str(c).lower() for c in paper.get("categories", [])]
 
-    t0_title = _find_hits(_TIER0_PATTERN, title_norm)
-    t0_sum = _find_hits(_TIER0_PATTERN, summary_norm)
-    t1_title = _find_hits(_TIER1_PATTERN, title_norm)
-    t1_sum = _find_hits(_TIER1_PATTERN, summary_norm)
-    t2_title = _find_hits(_TIER2_PATTERN, title_norm)
-    t2_sum = _find_hits(_TIER2_PATTERN, summary_norm)
-    t3_hits = _find_hits(_TIER3_PATTERN, title_norm) + _find_hits(_TIER3_PATTERN, summary_norm)
+    t0_title = _dedup_hits(_find_hits(_TIER0_PATTERN, title_norm))
+    t0_sum = _dedup_hits(_find_hits(_TIER0_PATTERN, summary_norm))
+    t1_title = _dedup_hits(_find_hits(_TIER1_PATTERN, title_norm))
+    t1_sum = _dedup_hits(_find_hits(_TIER1_PATTERN, summary_norm))
+    t2_title = _dedup_hits(_find_hits(_TIER2_PATTERN, title_norm))
+    t2_sum = _dedup_hits(_find_hits(_TIER2_PATTERN, summary_norm))
+    t3_hits = (
+        _find_hits(_TIER3_PATTERN, title_norm)
+        + _find_hits(_TIER3_PATTERN, summary_norm)
+        + _find_hits(_TIER3_TITLE_PATTERN, title_norm)
+    )
 
     t0 = _tier_subscore(t0_title, t0_sum, TIER0_WEIGHT, TIER0_CAP)
     t1 = _tier_subscore(t1_title, t1_sum, TIER1_WEIGHT, TIER1_CAP)
@@ -401,20 +436,24 @@ def call_llm_api(
 RATE_PROMPT_TEMPLATE = """Do NOT include any thinking process, explanation, or analysis. Output ONLY the JSON object, nothing else.
 
 # Role
-You are an experienced AI researcher specialized in robotics, embodied AI, and autonomous driving. You evaluate papers strictly against the interests below.
+You are an experienced AI researcher and ML systems engineer. You evaluate papers strictly against the dual-track frontier interests below (General AI & Infra + Physical World Models & Robot-Use Agents).
 
-# Core Research Interests (4 main lines)
-1. **Vision-Language-Action (VLA) models** — generalist robot policies, robot foundation models, VLA pretraining or fine-tuning, manipulation/navigation policies driven by VLM/LLM.
-2. **World Models / World Action Models** — generative or predictive world models for control, video world models, action-conditioned world models, sim-to-real via world models.
-3. **Autonomous Driving** — end-to-end driving, driving foundation models, driving with LLM/VLM, closed-loop driving simulation, BEV/occupancy/trajectory prediction used in a driving stack.
-4. **Embodied Intelligence** — manipulation (dexterous/bimanual/mobile), locomotion, humanoid/legged robots, navigation including VLN, embodied agents in 3D environments, sim-to-real transfer.
+# Core Research Interests (6 main lines)
+1. **WorldModel** — Generative, video, latent, or predictive World Models; World Action Models (WAM); JEPA (I-JEPA / V-JEPA / latent planning); interactive physics-consistent world simulators and world-model-based control/planning.
+2. **AgentHarness** — Autonomous Agents, Robot-Use Agents (RUA), Computer-Use Agents (CUA), GUI/OS/Browser/Coding/Research/Tool-Use Agents, Agent Harnesses and execution scaffolds, long-horizon planning & verification, multi-agent orchestration, self-evolving / self-improving agents.
+3. **PostTrainingRL** — Reinforcement Learning with Verifiable Rewards (RLVR), GRPO/PPO/DPO post-training, reasoning & test-time scaling / search / verifiers, process reward models, self-play, synthetic data & on-policy distillation.
+4. **MemoryContinual** — Agent episodic/semantic/working memory, context management & compaction, continual / lifelong / online learning, test-time training / adaptation (TTT / TTA), anti-forgetting and parametric vs non-parametric memory.
+5. **FoundationArch** — Novel foundation model architectures (Diffusion LLMs, linear attention / SSM / Mamba / hybrid, MoE, sparse attention), latent reasoning, native unified multimodal models, scaling laws, and pretraining recipes.
+6. **AIInfra** — AI systems & infrastructure: LLM / video / world-model inference & serving systems (KV cache compression/paging/offloading, speculative decoding, disaggregated prefill-decode, prefix caching, scheduling), distributed training, RL post-training / async rollout engines, FP8/FP4 quantization, GPU/Triton/CUDA kernel & memory optimization, and agent execution infra.
 
-# What is NOT relevant (relevance_score 1-3)
-- Pure 2D vision (segmentation, detection, generation) without robotic or driving application
-- Pure NLP (translation, summarization, dialogue) without embodied or robotic use
-- Generic LLM benchmarks, pretraining, or alignment with no robotic/driving angle
-- Theoretical ML (optimization, generalization bounds) without a clear robotic connection
-- Medical imaging, protein structure, drug discovery, genomics
+# What is NOT relevant (relevance_score 1-3, overall_priority_score <= 4)
+- **VLA (Vision-Language-Action)** models, VLA fine-tuning, VLA token pruning/compression, or VLA benchmarks (unless the paper's core contribution is actually a World Action Model / World Model or general Robot-Use Agent Harness rather than a VLA policy)
+- **Autonomous Driving** (end-to-end driving, BEV, occupancy, motion forecasting, driving world models/simulators)
+- **VLN (Vision-Language Navigation)**
+- **Narrow / traditional robotics** without a WorldModel/WAM/JEPA or RUA/AgentHarness contribution (e.g., standard manipulation, grasping, locomotion, humanoid kinematics, classic SLAM, UAV/drone control, mechanical design)
+- Pure 2D vision (classification, detection, segmentation, image restoration, style transfer) without world modeling or foundation-model/infra advances
+- Pure traditional NLP (MT, NER, sentiment, stylistic analysis) or narrow domain applications (medical imaging, biology, protein/drug, finance, recommendation, speech ASR/TTS)
+- Pure theoretical ML proofs with no algorithmic, scaling, or systems impact
 
 # Paper to evaluate
 Title: %s
@@ -424,7 +463,7 @@ Abstract: %s
 {
   "tldr": "<1-2 sentence English summary of the contribution>",
   "tldr_zh": "<1-2 sentence Chinese summary>",
-  "topic": "<one of: VLA | WorldModel | AutonomousDriving | VLN | Manipulation | Locomotion | HumanoidEmbodied | RLRobot | Perception3D | Other>",
+  "topic": "<one of: WorldModel | AgentHarness | PostTrainingRL | MemoryContinual | FoundationArch | AIInfra | Other>",
   "keywords": ["<3-5 short technical keywords>"],
   "relevance_score": <1-10 integer>,
   "novelty_claim_score": <1-10 integer>,
@@ -433,28 +472,57 @@ Abstract: %s
   "overall_priority_score": <1-10 integer>
 }
 
-# Scoring rules
+# Scoring rules (harsh, anti-inflation calibration — daily reading budget is ~30 papers)
+- Be stingy with high scores. Most in-scope arXiv preprints are routine and MUST receive overall_priority_score 5 or 6. Only the top ~15-20%% of in-scope papers deserve 7-8, and only the top ~5%% deserve 9-10.
 - relevance_score:
-    8-10 if the paper directly contributes to one of the 4 main lines above (uses real robots, embodied agents, or driving stacks).
-    5-7 if related but tangential (e.g. a vision method that explicitly targets robotic perception).
-    1-3 if there is no clear robotic / driving / embodied connection.
-- overall_priority_score is dominated by relevance:
+    9-10: paper directly makes a core technical contribution to one of the 6 core lines above.
+    6-8: in-scope topic, but narrower, incremental, benchmark/survey-only, or loosely connected.
+    1-3: off-topic (including VLA, VLN, autonomous driving, narrow robotics, or excluded domains).
+- overall_priority_score combines relevance with genuine technical/systems value:
     relevance <= 3 forces overall <= 4.
-    relevance >= 8 typically yields overall >= 6.
+    9-10 (top ~5%%): must-read breakthrough — major conceptual/algorithmic/scaling leap, paradigm-shifting infra/systems paper, or landmark open framework/finding directly in scope.
+    8 (top ~15%%): strong, high-signal paper directly in scope with clear technical depth, compelling empirical/systems wins, or sharp reusable ideas worth a dedicated read.
+    7: solid, focused, actionable paper directly in scope worth scanning if time permits.
+    5-6 (default for most in-scope arXiv papers): incremental tweak, routine prompt/workflow wrapper, narrow benchmark/dataset, minor empirical study, survey, or modest ablation without major technical or systems insight.
+- Use the full 1-10 range on novelty_claim_score and potential_impact_score as well so genuinely standout papers separate cleanly from routine 5-6 work.
 - topic: pick the single best fit from the enumeration. Use "Other" only if none clearly applies.
 - keywords: short technical phrases lifted from the abstract (no full sentences).
 
 # Calibration examples
-Example A — high relevance:
-  Title: "RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control"
-  Abstract: "We present RT-2, a vision-language-action (VLA) model that co-fine-tunes on web data and robot trajectories to produce a generalist manipulation policy that can be deployed on real robots..."
-  Output keys: {"topic": "VLA", "relevance_score": 10, "overall_priority_score": 10, ...}
+Example A — must-read breakthrough (WorldModel, score 9):
+  Title: "Preplay: World-Model-Consistent Planning in Frozen JEPA Latent Spaces"
+  Abstract: "We introduce a feasibility-guided planner for frozen JEPA world models that solves long-horizon detour tasks via latent dynamics verification..."
+  Output keys: {"topic": "WorldModel", "relevance_score": 10, "novelty_claim_score": 9, "potential_impact_score": 9, "overall_priority_score": 9, ...}
 
-Example B — low relevance:
-  Title: "Improved BPE Tokenization for Multilingual Translation"
-  Abstract: "We propose a new byte-pair-encoding tokenizer that improves multilingual translation BLEU on 50 languages..."
-  Output keys: {"topic": "Other", "relevance_score": 1, "overall_priority_score": 2, ...}
+Example B — must-read systems paper (AIInfra, score 9):
+  Title: "StreamKV: Disaggregated KV-Cache Offloading and Async Rollout Scheduling for RLVR Post-Training"
+  Abstract: "RL post-training suffers from long-tail rollout bubbles and GPU memory bottlenecks. We present an asynchronous rollout engine with hierarchical KV-cache scheduling that improves throughput by 2.4x..."
+  Output keys: {"topic": "AIInfra", "relevance_score": 10, "novelty_claim_score": 8, "potential_impact_score": 9, "overall_priority_score": 9, ...}
+
+Example C — routine in-scope paper (AgentHarness, score 6 — do NOT inflate to 7-8):
+  Title: "AgentPrompt-Eval: Comparing Multi-Agent Prompting Templates on Small Coding Tasks"
+  Abstract: "We compare five role-prompting templates for multi-agent LLM code generation on 200 synthetic Python exercises and report modest pass@1 gains..."
+  Output keys: {"topic": "AgentHarness", "relevance_score": 7, "novelty_claim_score": 5, "potential_impact_score": 5, "overall_priority_score": 6, ...}
+
+Example D — excluded topic (VLA / Autonomous Driving, score 2):
+  Title: "FastVLA: Token Pruning for Vision-Language-Action Manipulation Policies"
+  Abstract: "We prune visual tokens in OpenVLA to speed up robotic pick-and-place on LIBERO..."
+  Output keys: {"topic": "Other", "relevance_score": 2, "novelty_claim_score": 5, "potential_impact_score": 4, "overall_priority_score": 2, ...}
 """
+
+
+def get_ai_rubric_fingerprint() -> str:
+    """Return a stable fingerprint of the active Stage-2 topics and prompt.
+
+    Included in Stage-2 checkpoint keys so changing topics or scoring rules
+    never silently reuses ratings cached under an older rubric.
+    """
+    payload = json.dumps(
+        {"topics": list(TOPICS), "prompt": RATE_PROMPT_TEMPLATE},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _coerce_int(value: Any, default: int = 0) -> int:
@@ -651,37 +719,41 @@ def translate_summaries(
     papers: list,
     target_language: str = "中文",
     min_overall_score: float = TRANSLATION_MIN_SCORE,
+    max_papers: Optional[int] = MAX_HEADLINE_PAPERS,
+    max_per_topic: Optional[int] = MAX_HEADLINE_PER_TOPIC,
 ) -> list:
-    """逐篇翻译论文摘要。仅翻译 overall_priority_score 达到阈值的论文。
+    """逐篇翻译论文摘要。仅翻译最终入选主栏精选（达到阈值且在 Top-K 内）的论文。
 
     Args:
         papers: 包含论文信息的字典列表，每个字典应包含 'summary'。
         target_language: 目标语言，默认为"中文"。
         min_overall_score: 仅翻译 overall_priority_score >= 该值的论文。
+        max_papers: 最多翻译的主栏精选论文数（None 表示不限）。
+        max_per_topic: 主栏精选多样性软上限（与 HTML 生成保持一致）。
 
     Returns:
-        包含翻译摘要的字典列表，成功的论文包含 'summary_zh' 字段。
+        原论文列表（就地补充入选论文的 'summary_zh' 字段）。
     """
     if papers and not DEEPSEEK_API_KEY:
         raise LLMConfigurationError("未设置 DEEPSEEK_API_KEY 环境变量，无法进行翻译。")
 
-    logging.info(
-        f"开始翻译摘要（目标语言: {target_language}，仅 overall_priority_score >= {min_overall_score}）..."
+    targets, _ = select_headline_papers(
+        papers,
+        score_threshold=min_overall_score,
+        max_papers=max_papers,
+        max_per_topic=max_per_topic,
+        max_other=MAX_HEADLINE_OTHER,
+        bypass_topic_cap_score=BYPASS_TOPIC_CAP_SCORE,
     )
 
-    eligible_count = 0
+    cap_label = f"，上限 Top {max_papers}" if max_papers else ""
+    logging.info(
+        f"开始翻译摘要（目标语言: {target_language}，仅 overall_priority_score >= {min_overall_score}{cap_label}，待译 {len(targets)} 篇）..."
+    )
+
+    eligible_count = len(targets)
     translated_count = 0
-    for i, paper in enumerate(papers):
-        overall_score = paper.get('overall_priority_score')
-        try:
-            overall_score = float(overall_score) if overall_score is not None else None
-        except (TypeError, ValueError):
-            overall_score = None
-
-        if overall_score is None or overall_score < min_overall_score:
-            continue
-
-        eligible_count += 1
+    for i, paper in enumerate(targets):
         existing_zh = paper.get('summary_zh')
         if isinstance(existing_zh, str) and existing_zh.strip():
             translated_count += 1
@@ -702,12 +774,12 @@ def translate_summaries(
         if translated and translated.strip():
             paper['summary_zh'] = clean_translation(translated)
             translated_count += 1
-            logging.info(f"论文 {i+1}/{len(papers)}: 摘要翻译完成")
+            logging.info(f"论文 {i+1}/{eligible_count}: 摘要翻译完成")
         else:
-            logging.warning(f"论文 {i+1}/{len(papers)}: 翻译失败，保留原文。")
+            logging.warning(f"论文 {i+1}/{eligible_count}: 翻译失败，保留原文。")
 
     logging.info(
-        f"摘要翻译完成，成功 {translated_count}/{eligible_count} 篇（符合阈值），总论文数 {len(papers)}。"
+        f"摘要翻译完成，成功 {translated_count}/{eligible_count} 篇（入选主栏），总论文数 {len(papers)}。"
     )
     return papers
 

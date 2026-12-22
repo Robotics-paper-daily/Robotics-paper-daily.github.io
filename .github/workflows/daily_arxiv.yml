@@ -5,6 +5,17 @@ on:
     # Initial run and two recovery opportunities: 08:23, 14:23, 20:23 Beijing time.
     - cron: '23 0,6,12 * * *'
   workflow_dispatch: # Allows manual triggering
+    inputs:
+      date:
+        description: 'Optional base date YYYY-MM-DD (processes date - 1 day; leave empty for today UTC)'
+        required: false
+        default: ''
+        type: string
+      refresh_days:
+        description: 'Force re-fetch & re-rate the last N days without deleting files (0 = normal backfill)'
+        required: false
+        default: '0'
+        type: string
 
 concurrency:
   group: daily-arxiv-${{ github.event.repository.default_branch }}
@@ -51,10 +62,19 @@ jobs:
         # Forks without explicit variables default to the official provider.
         DEEPSEEK_API_BASE: ${{ vars.DEEPSEEK_API_BASE || (github.repository == 'Robotics-paper-daily/Robotics-paper-daily.github.io' && 'https://models.sjtu.edu.cn/api/v1' || 'https://api.deepseek.com') }}
         DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || (github.repository == 'Robotics-paper-daily/Robotics-paper-daily.github.io' && 'deepseek-chat' || 'deepseek-v4-flash') }}
+        INPUT_DATE: ${{ inputs.date || '' }}
+        INPUT_REFRESH_DAYS: ${{ inputs.refresh_days || '0' }}
       run: |
         mkdir -p .arxiv-run
         set -o pipefail
-        python src/main.py --backfill --state-dir .arxiv-state --result-file .arxiv-run/result.json 2>&1 | tee .arxiv-run/run.log
+        cmd=(python src/main.py --backfill --state-dir .arxiv-state --result-file .arxiv-run/result.json)
+        if [ -n "$INPUT_DATE" ]; then
+          cmd+=(--date "$INPUT_DATE")
+        fi
+        if [ -n "$INPUT_REFRESH_DAYS" ] && [ "$INPUT_REFRESH_DAYS" != "0" ]; then
+          cmd+=(--refresh-days "$INPUT_REFRESH_DAYS")
+        fi
+        "${cmd[@]}" 2>&1 | tee .arxiv-run/run.log
 
     - name: Save arXiv progress even when processing is deferred or fails
       if: ${{ always() && steps.restore.outcome == 'success' && steps.fetch.outcome != 'skipped' }}

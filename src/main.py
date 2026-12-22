@@ -13,13 +13,14 @@ from datetime import date, datetime, timedelta, timezone
 # 或者更好的方式是使用相对导入（如果结构允许）或将项目作为包安装
 from scraper import ArxivDeferred, build_query, fetch_cv_papers
 from fetch_state import FetchState
+import filter as _filter_module
 from filter import (
     prefilter_papers_by_keywords,
     filter_and_rate_papers,
     translate_summaries,
 )
 from html_generator import generate_html_from_json
-from config import TRANSLATION_MIN_SCORE
+from config import ARXIV_CATEGORIES, TRANSLATION_MIN_SCORE
 from search_index import generate_search_index
 
 # 配置日志
@@ -96,12 +97,25 @@ def find_failed_ai_dates(json_dir: str, earliest: date, latest: date) -> list:
     return failed
 
 
-def _safe_score(paper: dict) -> float:
-    try:
-        value = paper.get("overall_priority_score", 0)
-        return float(value) if value is not None else 0.0
-    except (TypeError, ValueError):
-        return 0.0
+def _safe_score(paper: dict) -> tuple:
+    def _num(key: str) -> float:
+        try:
+            value = paper.get(key, 0)
+            return float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    topic = str(paper.get("topic") or "Other").strip()
+    in_core = 0 if topic.casefold() == "other" else 1
+    return (
+        _num("overall_priority_score"),
+        _num("potential_impact_score"),
+        _num("novelty_claim_score"),
+        _num("relevance_score"),
+        in_core,
+        _num("clarity_score"),
+        _num("stage1_score"),
+    )
 
 
 _GENERATED_AI_FIELDS = (
@@ -111,8 +125,20 @@ _GENERATED_AI_FIELDS = (
 )
 
 
+def _ai_rubric_fingerprint() -> str:
+    getter = getattr(_filter_module, "get_ai_rubric_fingerprint", None)
+    if callable(getter):
+        value = getter()
+        if isinstance(value, str) and value:
+            return value
+    return "legacy"
+
+
 def _paper_ai_key(paper: dict) -> str:
-    raw = f"{paper.get('url', '')}\0{paper.get('title', '')}\0{paper.get('summary', '')}"
+    raw = (
+        f"{_ai_rubric_fingerprint()}\0"
+        f"{paper.get('url', '')}\0{paper.get('title', '')}\0{paper.get('summary', '')}"
+    )
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 
@@ -279,7 +305,13 @@ def _rollback_files_on_error(paths):
         raise
 
 
-def _fetch_category(target_date: date, category: str, state: FetchState) -> list:
+def _fetch_category(
+    target_date: date,
+    category: str,
+    state: FetchState,
+    *,
+    sleep_after: bool = True,
+) -> list:
     query = build_query(category, target_date)
     cached = state.load_snapshot(target_date, category, query)
     if cached is not None:
@@ -301,20 +333,20 @@ def _fetch_category(target_date: date, category: str, state: FetchState) -> list
         state.defer(target_date, category, error.retry_at, str(error))
         raise
     state.save_snapshot(target_date, category, query, papers)
-    if category != 'cs.LG':
+    if sleep_after:
         time.sleep(30)
     return papers
 
 
-def main(target_date: date, *, fetch_state=None):
+def main(target_date: date, *, fetch_state=None, force: bool = False):
     # Keep an existing report intact if rendering/promotion/index-listing fails.
     with _rollback_files_on_error(_report_paths(target_date)):
-        _generate_report(target_date, fetch_state=fetch_state)
+        _generate_report(target_date, fetch_state=fetch_state, force=force)
 
 
-def _generate_report(target_date: date, *, fetch_state=None):
+def _generate_report(target_date: date, *, fetch_state=None, force: bool = False):
     """主执行流程：抓取、过滤、保存、生成HTML。"""
-    logging.info(f"开始处理日期: {target_date.isoformat()}")
+    logging.info(f"开始处理日期: {target_date.isoformat()}{' (强制刷新)' if force else ''}")
 
     # --- 确定 JSON 文件路径 ---
     json_filename = f"{target_date.isoformat()}.json"
@@ -326,8 +358,8 @@ def _generate_report(target_date: date, *, fetch_state=None):
     )
     filtered_papers = None
     # --- 检查 JSON 文件是否存在且 AI 阶段完整 ---
-    needs_ai_repair = report_needs_ai_repair(json_filepath)
-    if os.path.exists(json_filepath) and not needs_ai_repair:
+    needs_ai_repair = (not force) and report_needs_ai_repair(json_filepath)
+    if (not force) and os.path.exists(json_filepath) and not needs_ai_repair:
         logging.info(f"找到已存在的 JSON 文件: {json_filepath}。跳过抓取和过滤步骤。")
         # 不需要加载数据，generate_html_from_json 会直接读取文件
     else:
@@ -339,16 +371,24 @@ def _generate_report(target_date: date, *, fetch_state=None):
                 fetch_state=state,
             )
         else:
-            logging.info(f"未找到 JSON 文件: {json_filepath}。执行抓取和过滤。")
+            if force and os.path.exists(json_filepath):
+                logging.info(f"强制刷新已存在日报: {json_filepath}（复用有效原始分类快照，按当前主题重新筛选和评分）。")
+            else:
+                logging.info(f"未找到 JSON 文件: {json_filepath}。执行抓取和过滤。")
             # --- 1. 抓取论文 --- #
-            logging.info("步骤 1: 抓取 ArXiv 机器人学相关论文 (cs.RO, cs.AI, cs.CV, cs.LG)...")
-            categories = ['cs.RO', 'cs.AI', 'cs.CV', 'cs.LG']
+            categories = list(ARXIV_CATEGORIES)
+            logging.info("步骤 1: 抓取 ArXiv 论文 (%s)...", ", ".join(categories))
             raw_papers = []
             seen_urls = set()
 
-            for category in categories:
+            for idx, category in enumerate(categories):
                 logging.info(f"正在抓取 {category} 类别的论文...")
-                papers = _fetch_category(target_date, category, state)
+                papers = _fetch_category(
+                    target_date,
+                    category,
+                    state,
+                    sleep_after=(idx < len(categories) - 1),
+                )
                 for paper in papers:
                     if paper.get('url') not in seen_urls:
                         raw_papers.append(paper)
@@ -357,8 +397,9 @@ def _generate_report(target_date: date, *, fetch_state=None):
 
             if not raw_papers:
                 logging.info(
-                    "%s 的四个 arXiv 查询均成功但没有论文，将生成空日报。",
+                    "%s 的 %s 个 arXiv 查询均成功但没有论文，将生成空日报。",
                     target_date.isoformat(),
+                    len(categories),
                 )
             else:
                 logging.info(f"总共抓取到 {len(raw_papers)} 篇原始论文（已去重）。")
@@ -422,6 +463,7 @@ def _report_complete(day: date) -> bool:
 
 
 def run_pipeline(target_date: date, *, backfill=False, backfill_limit=5,
+                 force=False, refresh_days=0,
                  state_dir=None, result_file=None) -> dict:
     """Finish complete dates, persist deferred work, and expose a publish manifest."""
     result = {
@@ -437,35 +479,55 @@ def run_pipeline(target_date: date, *, backfill=False, backfill_limit=5,
     try:
         if backfill_limit < 0:
             raise ValueError('backfill-limit must not be negative')
+        if refresh_days < 0:
+            raise ValueError('refresh-days must not be negative')
         state = FetchState(state_dir or os.path.join(PROJECT_ROOT, '.arxiv-state'))
+
+        forced_dates: set[date] = set()
+        if refresh_days > 0:
+            for offset in range(refresh_days):
+                candidate = target_date - timedelta(days=offset)
+                if candidate >= EARLIEST_DATE:
+                    forced_dates.add(candidate)
+        elif force and target_date >= EARLIEST_DATE:
+            forced_dates.add(target_date)
+
         for day in state.pending_dates():
-            if _report_complete(day):
+            if day not in forced_dates and _report_complete(day):
                 state.complete_date(day)
         historic = []
         if backfill:
             historic = [day for day in state.pending_dates()
-                        if EARLIEST_DATE <= day <= target_date and day != target_date]
+                        if EARLIEST_DATE <= day <= target_date and day != target_date and day not in forced_dates]
             missing = find_missing_dates(DEFAULT_JSON_DIR, EARLIEST_DATE, target_date)
             failed = find_failed_ai_dates(DEFAULT_JSON_DIR, EARLIEST_DATE, target_date)
             for day in sorted(set(missing + failed)):
-                if day != target_date and day not in historic:
+                if day != target_date and day not in forced_dates and day not in historic:
                     historic.append(day)
             historic = [day for day in historic if not _report_complete(day)][:backfill_limit]
         resumed = set(state.pending_dates())
-        queue = [day for day in historic if day in resumed]
-        if target_date >= EARLIEST_DATE:
-            queue.append(target_date)
-        queue.extend(day for day in historic if day not in resumed)
+        queue: list[date] = []
+        if forced_dates:
+            # Refresh newest dates first so the latest reports publish even if an older day defers.
+            queue.extend(sorted(forced_dates, reverse=True))
+            queue.extend(day for day in historic if day in resumed and day not in forced_dates)
+            queue.extend(day for day in historic if day not in resumed and day not in forced_dates)
+        else:
+            queue = [day for day in historic if day in resumed]
+            if target_date >= EARLIEST_DATE:
+                queue.append(target_date)
+            queue.extend(day for day in historic if day not in resumed)
 
         for day in queue:
-            if _report_complete(day):
+            is_forced = day in forced_dates
+            if (not is_forced) and _report_complete(day):
                 logging.info('日报 %s 已完整，跳过抓取、评分和渲染。', day)
                 state.complete_date(day)
                 continue
             try:
                 for path, content in _capture_files(_report_paths(day)).items():
                     originals.setdefault(path, content)
-                main(day, fetch_state=state)
+                main(day, fetch_state=state, force=is_forced)
             except ArxivDeferred as error:
                 result['deferred_dates'].append({
                     'date': day.isoformat(), 'reason': str(error),
@@ -559,12 +621,26 @@ def cli(argv=None):
         help='单次 backfill 最多补全的天数（默认 5），避免运行时间过长或触发限流。'
     )
 
+    parser.add_argument(
+        '--force',
+        action='store_true',
+        help='即使目标日期的日报已存在，也强制按当前主题配置重新抓取/评分并覆盖生成。'
+    )
+    parser.add_argument(
+        '--refresh-days',
+        type=int,
+        default=0,
+        help='强制刷新最近 N 天（含目标日期，倒序优先刷新最新日期），无需手动删除旧日报文件。'
+    )
+
     parser.add_argument('--state-dir', default=os.path.join(PROJECT_ROOT, '.arxiv-state'),
                         help='跨运行抓取快照及冷却状态目录。')
     parser.add_argument('--result-file', help='输出本轮完成/延后状态及可发布文件清单。')
     args = parser.parse_args(argv)
     if args.backfill_limit < 0:
         parser.error('--backfill-limit 不能为负数。')
+    if args.refresh_days < 0:
+        parser.error('--refresh-days 不能为负数。')
 
     # 确保模板目录和文件存在，否则 HTML 生成会失败
     if not os.path.exists(DEFAULT_TEMPLATE_DIR) or not os.path.exists(os.path.join(DEFAULT_TEMPLATE_DIR, DEFAULT_TEMPLATE_NAME)):
@@ -594,6 +670,7 @@ def cli(argv=None):
             return 0
     result = run_pipeline(
         target_date, backfill=args.backfill, backfill_limit=args.backfill_limit,
+        force=args.force, refresh_days=args.refresh_days,
         state_dir=args.state_dir, result_file=args.result_file,
     )
     return result['exit_code']
